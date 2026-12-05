@@ -21,7 +21,6 @@ if sys.stderr is None:
     sys.stderr = open(os.devnull, "w", encoding="utf-8")
 
 from PySide6.QtCore import Qt  # noqa: E402
-from PySide6.QtGui import QFont, QFontDatabase  # noqa: E402
 from PySide6.QtWidgets import QApplication, QMessageBox  # noqa: E402
 
 from app import theme  # noqa: E402
@@ -64,11 +63,7 @@ def main() -> int:
     app.setApplicationVersion(APP_VERSION)
     app.setOrganizationName(APP_NAME)
     app.setStyle("Fusion")
-    families = set(QFontDatabase.families())
-    for fam in ("Segoe UI", "Inter", "Noto Sans", "DejaVu Sans"):
-        if fam in families:
-            app.setFont(QFont(fam, 10))
-            break
+    theme.apply_app_font(app)
     _install_excepthook(app)
 
     settings = AppSettings()

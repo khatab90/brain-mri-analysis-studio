@@ -58,3 +58,14 @@ def apply_theme(app, name: str) -> None:
     global _current
     _current = name if name in THEMES else DEFAULT_THEME
     app.setStyleSheet(build_stylesheet(_current))
+
+
+def apply_app_font(app) -> str:
+    """Use the platform UI font (Segoe UI on Windows) with a sensible fallback chain."""
+    from PySide6.QtGui import QFont, QFontDatabase
+    families = set(QFontDatabase.families())
+    for fam in ("Segoe UI", "Inter", "Noto Sans", "DejaVu Sans", "Arial"):
+        if fam in families:
+            app.setFont(QFont(fam, 10))
+            return fam
+    return app.font().family()

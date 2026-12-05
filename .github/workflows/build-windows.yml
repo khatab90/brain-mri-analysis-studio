@@ -41,6 +41,8 @@ jobs:
       - name: Run tests
         env:
           BRAIN_MRI_TEST_IMAGE: sample_data/lgg_examples/TCGA_HT_7473_19970826_16.tif
+          # headless Qt has no font database on Windows; give it the real system fonts (Segoe UI)
+          QT_QPA_FONTDIR: C:\Windows\Fonts
         run: python -m pytest -q tests
 
       - name: Build with PyInstaller

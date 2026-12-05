@@ -12,7 +12,12 @@ from PySide6.QtWidgets import QApplication  # noqa: E402
 
 
 def app() -> QApplication:
-    return QApplication.instance() or QApplication([])
+    inst = QApplication.instance()
+    if inst is None:
+        inst = QApplication([])
+        from app import theme
+        theme.apply_app_font(inst)        # same font choice as the real application
+    return inst
 
 
 def wait(ms: int = 50) -> None:
