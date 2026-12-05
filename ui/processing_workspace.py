@@ -446,7 +446,8 @@ class ProcessingPage(QWidget):
         params = coerce_params(op, self.params.values())
         input_ref = self.state.history.current
         self._set_busy(True)
-        self._preview_req += 1  # invalidate pending previews
+        self._preview_timer.stop()   # a preview scheduled just before Apply must not run on the new result
+        self._preview_req += 1       # invalidate previews already running
 
         def done(payload, _ms):
             self._set_busy(False)
@@ -454,6 +455,7 @@ class ProcessingPage(QWidget):
             entry = HistoryEntry(0, op.id, op.name, op.stage, params, input_ref, res.image, exec_ms, "success",
                                  info=dict(res.info), notes=list(res.notes), extra=dict(res.extra))
             self.preview = None
+            self._skip_preview_once = True      # show the applied result, do not re-preview it on itself
             self.state.add_history(entry)
             self._set_status(f"{op.name} applied in {exec_ms:.1f} ms — now the working image "
                                 "(details in the Result tab).")
@@ -522,6 +524,9 @@ class ProcessingPage(QWidget):
 
     def _on_working_changed(self) -> None:
         self._update_views()
+        if getattr(self, "_skip_preview_once", False):
+            self._skip_preview_once = False
+            return
         if self.live_cb.isChecked() and self.state.has_image and OPERATIONS[self.op_id].params:
             self._preview_timer.start()
 

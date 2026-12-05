@@ -54,7 +54,6 @@ class ImageWorkspacePage(QWidget):
         hist = Card("Intensity histogram", icon_name="results", margins=12, spacing=6)
         self.hist = HistogramWidget(height=2.0)
         self.hist.setMinimumHeight(90)
-        self.hist.setMaximumHeight(240)
         hist.add(self.hist, 1)
         side.add(hist, 1)
 

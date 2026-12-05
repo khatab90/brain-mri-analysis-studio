@@ -294,3 +294,24 @@ def test_fixed_screens_no_scrolling_no_zoom(gui):
     wait(50)
     assert view.target_rect() == before                 # the wheel does not zoom
     assert not win.pages["image"].viewer.tool_buttons    # no zoom buttons
+
+
+def test_apply_shows_result_without_re_preview(gui):
+    """After Apply, the view shows the applied result — live preview must not re-run the operation on it."""
+    win, state, tmp = gui
+    from tests.conftest import make_phantom
+    from utils.file_manager import save_image
+    win.open_image_path(str(save_image(tmp / "p2.png", make_phantom(128))))
+    proc = win.pages["processing"]
+    win.navigate("processing", animate=False)
+    proc.live_cb.setChecked(True)
+    proc.select_operation("otsu")
+    wait_until(lambda: proc.preview is not None, 10)
+    proc.apply()
+    wait_pools()
+    proc.select_operation("binary_threshold")   # select + immediately Apply (preview still scheduled)
+    proc.apply()
+    wait_pools()
+    wait(400)
+    assert proc.preview is None
+    assert state.history.current_entry().op_id == "binary_threshold"
