@@ -1,9 +1,9 @@
 # Builds and tests the Windows EXE on a real Windows machine (GitHub-hosted runner).
 # Push this project to a GitHub repository, then: Actions → "Build Windows EXE" → Run workflow.
 # The finished app is published as a GitHub Release (resumable downloads) with:
-#   BrainMRIAnalysisStudio-Windows.zip            — whole app, tested after extraction on Windows
-#   BrainMRIAnalysisStudio-Windows-parts.7z.0xx   — same app in ~95 MB parts (for unstable connections)
-#   SHA256SUMS.txt                                — checksums to verify the downloads
+#   BrainMRIAnalysisStudio-Windows-Setup.exe  — ONE self-extracting file (no 7-Zip needed), tested on Windows
+#   BrainMRIAnalysisStudio-Windows.zip        — the same app as a normal zip, tested after extraction
+#   SHA256SUMS.txt                            — checksums to verify the downloads
 name: Build Windows EXE
 
 on:
@@ -77,18 +77,18 @@ jobs:
           Get-Content "$env:APPDATA/BrainMRIAnalysisStudio/self_test.log"
           if ($p.ExitCode -ne 0) { throw "Self-test failed (exit code $($p.ExitCode))" }
 
-      - name: Package (zip + split 7z) and test the archives
+      - name: Package (self-extracting EXE + zip) and test the archives
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force release | Out-Null
           Push-Location dist
           7z a -tzip -mx=5 ../release/BrainMRIAnalysisStudio-Windows.zip BrainMRIAnalysisStudio | Out-Null
-          7z a -t7z -mx=7 -v95m ../release/BrainMRIAnalysisStudio-Windows-parts.7z BrainMRIAnalysisStudio | Out-Null
+          7z a -t7z -mx=7 -sfx7z.sfx ../release/BrainMRIAnalysisStudio-Windows-Setup.exe BrainMRIAnalysisStudio | Out-Null
           Pop-Location
           7z t release/BrainMRIAnalysisStudio-Windows.zip | Select-String "Everything is Ok|Files:|Size:"
           if ($LASTEXITCODE -ne 0) { throw "zip test failed" }
-          7z t release/BrainMRIAnalysisStudio-Windows-parts.7z.001 | Select-String "Everything is Ok|Files:|Size:"
-          if ($LASTEXITCODE -ne 0) { throw "7z parts test failed" }
+          7z t release/BrainMRIAnalysisStudio-Windows-Setup.exe | Select-String "Everything is Ok|Files:|Size:"
+          if ($LASTEXITCODE -ne 0) { throw "self-extracting archive test failed" }
           $lines = Get-ChildItem release -File | Sort-Object Name | ForEach-Object {
             "{0}  {1}  ({2:N1} MB)" -f (Get-FileHash $_.FullName -Algorithm SHA256).Hash, $_.Name, ($_.Length / 1MB) }
           $lines | Set-Content release/SHA256SUMS.txt -Encoding utf8
@@ -106,6 +106,19 @@ jobs:
           Get-Content "$env:APPDATA/BrainMRIAnalysisStudio/self_test.log"
           if ($p.ExitCode -ne 0) { throw "Self-test of the extracted copy failed (exit code $($p.ExitCode))" }
 
+      - name: Run the self-extracting EXE silently and self-test that copy
+        shell: pwsh
+        run: |
+          $sfx = (Resolve-Path release/BrainMRIAnalysisStudio-Windows-Setup.exe).Path
+          $x = Start-Process -FilePath $sfx -ArgumentList '-oC:\BrainMRI-sfx', '-y' -Wait -PassThru
+          if ($x.ExitCode -ne 0) { throw "self-extraction failed (exit code $($x.ExitCode))" }
+          Remove-Item "$env:APPDATA/BrainMRIAnalysisStudio/self_test.log" -ErrorAction SilentlyContinue
+          $exe = "C:/BrainMRI-sfx/BrainMRIAnalysisStudio/BrainMRIAnalysisStudio.exe"
+          $img = "C:/BrainMRI-sfx/BrainMRIAnalysisStudio/sample_data/lgg_examples/TCGA_HT_7473_19970826_16.tif"
+          $p = Start-Process -FilePath $exe -ArgumentList "--self-test", $img -Wait -PassThru
+          Get-Content "$env:APPDATA/BrainMRIAnalysisStudio/self_test.log"
+          if ($p.ExitCode -ne 0) { throw "Self-test of the self-extracted copy failed (exit code $($p.ExitCode))" }
+
       - name: Publish GitHub Release
         shell: pwsh
         env:
@@ -117,11 +130,11 @@ jobs:
           Brain MRI Analysis Studio — Windows build ${{ github.run_number }} (commit ${{ github.sha }})
 
           **Download one of:**
-          - ``BrainMRIAnalysisStudio-Windows.zip`` — the whole app. Extract to a short local folder such as ``C:\BrainMRI`` (not inside OneDrive), then run ``BrainMRIAnalysisStudio.exe``.
-          - ``BrainMRIAnalysisStudio-Windows-parts.7z.001`` + all other ``.7z.0xx`` parts — the same app in smaller pieces for unstable connections. Put all parts in one folder and open ``.001`` with 7-Zip.
+          - ``BrainMRIAnalysisStudio-Windows-Setup.exe`` (recommended) — one self-extracting file, no other tools needed. Double-click it, set the folder to ``C:\BrainMRI`` (not inside OneDrive) and press Extract, then run ``C:\BrainMRI\BrainMRIAnalysisStudio\BrainMRIAnalysisStudio.exe``.
+          - ``BrainMRIAnalysisStudio-Windows.zip`` — the same app as a normal zip.
 
           Before extracting, compare the file's SHA-256 with the list below (``certutil -hashfile <file> SHA256``).
-          This build passed all tests and the packaged self-test, and it was extracted with Windows' built-in extractor and self-tested again.
+          This build passed all tests and the packaged self-test. Both downloads were extracted on Windows and self-tested again.
 
           ``````
           $sums
