@@ -60,8 +60,11 @@ Image loading (all formats, drag & drop) · read-only original · zoom/pan · al
 | Full layout audit, 10 configurations × 6 pages | **0 issues** (was 417) |
 | Real 150 % device-pixel-ratio rendering (QT_SCALE_FACTOR=1.5) | 0 issues |
 | End-to-end GUI workflow: open → process → YOLO → ground truth → Dice/IoU → PDF → export all | passed |
+| **Windows (GitHub Actions, windows-latest):** test suite incl. responsive and zero-issue layout tests with Segoe UI | **55 passed**, 2 skipped (they need the generic test weights only available on the build machine) |
+| **Windows packaged EXE** `--self-test` on a real MRI slice | **ALL PASSED** (model loaded, 1 tumour region, 250 ms CPU inference) |
 
 ## 5. Remaining limitations
-- Layout tests run on Linux with DejaVu Sans, which is wider than Windows' Segoe UI, so Windows text has slightly *more* room. The Windows build is tested by GitHub Actions with the packaged-EXE self-test, but the screenshots come from the Linux renderer.
+- The screenshots come from the Linux renderer (DejaVu Sans, slightly wider than Segoe UI). The same layout tests also passed on Windows with Segoe UI, but no human has yet checked the Windows window by eye.
+- Headless Qt on Windows has no font database of its own. The CI points it at `C:\Windows\Fonts` (`QT_QPA_FONTDIR`); without that, text measures about twice as wide as on a real desktop.
 - Windows does not offer 150 % scaling for 1280×720 or 1366×768. These were not part of the matrix. The app's minimum (800 × 480 logical) still works through scrolling and stacking.
 - Very long result names are elided (full text in tooltips) rather than wrapped in a few compact places (viewer titles, metric captions, comparison list).
