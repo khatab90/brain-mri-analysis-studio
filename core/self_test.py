@@ -113,6 +113,12 @@ def run(image_path: str | None = None, log_path: Path | None = None) -> int:
             return "weights not installed (models/yolov11-seg-brain.pt) — AI module will show setup instructions"
         if st == ModelState.MISSING_LIBRARIES:
             return "AI libraries not bundled in this build — AI module disabled with a clear message"
+        import torch
+        import torchvision
+        has_nms = hasattr(torch.ops.torchvision, "nms")
+        if not has_nms:
+            raise RuntimeError(f"torchvision {torchvision.__version__} compiled operators (nms) are not available "
+                               "— torchvision/_C was not bundled or could not be loaded")
         info = mm.load(device_pref="auto")
         res = mm.predict(ctx["img"], conf=0.25)
         return (f"loaded on {info.device_name}, classes {info.class_names}; inference {res.inference_ms:.0f} ms, "

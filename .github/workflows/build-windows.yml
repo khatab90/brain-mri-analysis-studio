@@ -55,6 +55,12 @@ jobs:
           Copy-Item -Recurse sample_data "$d/sample_data"
           Copy-Item README.md "$d/"
 
+      - name: Check torchvision operators in the bundle
+        shell: pwsh
+        run: |
+          Get-ChildItem -Recurse dist/BrainMRIAnalysisStudio/_internal/torchvision -Filter "_C*.pyd" | ForEach-Object { $_.FullName }
+          python -c "import torch, torchvision; print('torch', torch.__version__, 'torchvision', torchvision.__version__)"
+
       - name: Self-test the packaged EXE
         shell: pwsh
         run: |
