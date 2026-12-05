@@ -1,22 +1,51 @@
-"""YOLO11 Segmentation page — pretrained model inference, mask display and export."""
+"""YOLO11 Segmentation page — step-by-step workflow, large result view, compact detections table."""
 from __future__ import annotations
 
 from pathlib import Path
 
 import numpy as np
 from PySide6.QtCore import Qt, QTimer
-from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QFileDialog, QHBoxLayout, QHeaderView,
-                               QMessageBox, QProgressBar, QScrollArea, QSlider, QTableWidget, QTableWidgetItem,
-                               QVBoxLayout, QWidget)
+from PySide6.QtWidgets import (QAbstractItemView, QButtonGroup, QCheckBox, QComboBox, QFileDialog, QFrame,
+                               QHBoxLayout, QHeaderView, QLabel, QMenu, QMessageBox, QProgressBar, QRadioButton,
+                               QSizePolicy, QSlider, QTableWidget, QTableWidgetItem, QToolButton, QVBoxLayout,
+                               QWidget)
 
 from app.state import AppState, SegmentationRun
-from core.segmentation import (DEFAULT_IMGSZ, ModelState, binary_mask_image, colored_mask, render_overlay)
-from ui.widgets.common import Banner, Card, KeyValueTable, Segmented, StatCard, button, label, set_role
+from core.segmentation import DEFAULT_IMGSZ, ModelState, binary_mask_image, colored_mask, render_overlay
+from ui.widgets.common import Banner, Segmented, StatCard, button, label, set_role
+from ui.widgets.icons import set_icon
 from ui.widgets.image_viewer import ImageViewer
+from ui.widgets.responsive import Collapsible, ElidedLabel, FlowGrid, ResponsivePane, SidePanel, on_resize
 from utils.file_manager import safe_stem, save_image, timestamp
 from workers.yolo_worker import predict_async
 
 DISPLAY_MODES = ["Original", "Mask only", "Coloured mask", "Overlay"]
+DISPLAY_ICONS = {"Original": "image", "Mask only": "mask", "Coloured mask": "layers", "Overlay": "eye"}
+
+
+class Step(QFrame):
+    """Numbered step block used in the left workflow column."""
+
+    def __init__(self, number: int, title: str) -> None:
+        super().__init__()
+        self.setObjectName("Card")
+        self.lay = QVBoxLayout(self)
+        self.lay.setContentsMargins(12, 10, 12, 12)
+        self.lay.setSpacing(7)
+        head = QHBoxLayout()
+        head.setSpacing(8)
+        self.badge = QLabel(str(number))
+        self.badge.setProperty("role", "step")
+        head.addWidget(self.badge)
+        head.addWidget(label(title, "h3"), 1)
+        self.right = QHBoxLayout()
+        head.addLayout(self.right)
+        self.lay.addLayout(head)
+        self.number = number
+
+    def set_done(self, done: bool) -> None:
+        set_role(self.badge, "step-done" if done else "step")
+        self.badge.setText("✓" if done else str(self.number))
 
 
 class YoloPage(QWidget):
@@ -30,159 +59,20 @@ class YoloPage(QWidget):
         self._rerun_timer.setInterval(450)
         self._rerun_timer.timeout.connect(self.run_inference)
 
-        root = QHBoxLayout(self)
-        root.setContentsMargins(18, 16, 18, 16)
-        root.setSpacing(14)
-
-        # ---------- left controls ----------
-        scroll = QScrollArea()
-        scroll.setWidgetResizable(True)
-        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        scroll.setFixedWidth(370)
-        body = QWidget()
-        body.setObjectName("Transparent")
-        scroll.setWidget(body)
-        ll = QVBoxLayout(body)
-        ll.setContentsMargins(0, 0, 6, 0)
-        ll.setSpacing(12)
-        ll.addWidget(label("YOLO11 Segmentation", "h2"))
-        ll.addWidget(label("Pretrained Brain Scan AI – YOLO11m-seg. Inference only: no training, "
-                           "no fine-tuning.", "muted", wrap=True))
-
-        mc = Card("Model", icon_name="cpu")
-        self.model_badge = label("", "badge-info")
-        mc.header.addWidget(self.model_badge)
-        self.model_msg = label("", "small", wrap=True, selectable=True)
-        mc.add(self.model_msg)
-        self.model_table = KeyValueTable(key_width=105)
-        mc.add(self.model_table)
-        mrow = QHBoxLayout()
-        self.load_btn = button("  Load / reload model", "reset")
-        self.load_btn.clicked.connect(self.load_model)
-        settings_btn = button("Settings", "settings")
-        settings_btn.clicked.connect(lambda: self.navigate("settings"))
-        mrow.addWidget(self.load_btn, 1)
-        mrow.addWidget(settings_btn)
-        mc.add_layout(mrow)
-        ll.addWidget(mc)
-
-        ic = Card("Input", icon_name="image")
-        self.source = QComboBox()
-        self.source.addItems(["Original image", "Current working image"])
-        self.source.currentIndexChanged.connect(self._source_changed)
-        ic.add(self.source)
-        self.source_note = label("The model was trained on unprocessed MRI slices, so the original image is "
-                                 "the recommended input. Processed inputs are allowed for comparison.", "small", wrap=True)
-        ic.add(self.source_note)
-        ll.addWidget(ic)
-
-        rc = Card("Inference", icon_name="play")
-        self.conf_label = label("", "key")
-        rc.add(self.conf_label)
-        self.conf = QSlider(Qt.Orientation.Horizontal)
-        self.conf.setRange(1, 95)
-        self.conf.setValue(int(round(float(state.settings.get("yolo_confidence")) * 100)))
-        self.conf.valueChanged.connect(self._conf_changed)
-        rc.add(self.conf)
-        self.iou_label = label("", "key")
-        rc.add(self.iou_label)
-        self.iou = QSlider(Qt.Orientation.Horizontal)
-        self.iou.setRange(30, 90)
-        self.iou.setValue(int(round(float(state.settings.get("yolo_iou")) * 100)))
-        self.iou.valueChanged.connect(self._iou_changed)
-        rc.add(self.iou)
-        rc.add(label("Inference size (model trained at 256 × 256)", "key"))
-        self.imgsz = QComboBox()
-        self.imgsz.addItems(["256", "320", "416", "512", "640"])
-        self.imgsz.setCurrentText(str(state.settings.get("yolo_imgsz") or DEFAULT_IMGSZ))
-        rc.add(self.imgsz)
-        self.run_btn = button("  Run segmentation", "play", "primary")
-        self.run_btn.setMinimumHeight(38)
-        self.run_btn.clicked.connect(self.run_inference)
-        rc.add(self.run_btn)
-        self.progress = QProgressBar()
-        self.progress.setRange(0, 0)
-        self.progress.setFixedHeight(6)
-        self.progress.hide()
-        rc.add(self.progress)
-        self.run_status = label("", "small", wrap=True)
-        rc.add(self.run_status)
-        ll.addWidget(rc)
-
-        dc = Card("Display", icon_name="eye")
-        self.op_label = label("", "key")
-        dc.add(self.op_label)
-        self.opacity = QSlider(Qt.Orientation.Horizontal)
-        self.opacity.setRange(0, 100)
-        self.opacity.setValue(int(round(float(state.settings.get("mask_opacity")) * 100)))
-        self.opacity.valueChanged.connect(self._opacity_changed)
-        dc.add(self.opacity)
-        crow = QHBoxLayout()
-        self.cb_contours = QCheckBox("Contours")
-        self.cb_contours.setChecked(True)
-        self.cb_labels = QCheckBox("Labels")
-        self.cb_labels.setChecked(True)
-        self.cb_contours.toggled.connect(self.refresh_view)
-        self.cb_labels.toggled.connect(self.refresh_view)
-        crow.addWidget(self.cb_contours)
-        crow.addWidget(self.cb_labels)
-        crow.addStretch(1)
-        dc.add_layout(crow)
-        ll.addWidget(dc)
-
-        ec = Card("Export", icon_name="export")
-        erow = QHBoxLayout()
-        self.save_mask_btn = button("  Save mask", "save")
-        self.save_mask_btn.clicked.connect(lambda: self.save("mask"))
-        self.save_overlay_btn = button("  Save overlay", "save")
-        self.save_overlay_btn.clicked.connect(lambda: self.save("overlay"))
-        erow.addWidget(self.save_mask_btn)
-        erow.addWidget(self.save_overlay_btn)
-        ec.add_layout(erow)
-        self.save_color_btn = button("  Save coloured mask", "save")
-        self.save_color_btn.clicked.connect(lambda: self.save("colored"))
-        ec.add(self.save_color_btn)
-        ll.addWidget(ec)
-        ll.addStretch(1)
-        root.addWidget(scroll)
-
-        # ---------- center ----------
-        center = QVBoxLayout()
-        center.setSpacing(10)
+        root = QVBoxLayout(self)
+        root.setContentsMargins(16, 12, 16, 12)
+        root.setSpacing(10)
         top = QHBoxLayout()
-        self.mode = Segmented(DISPLAY_MODES, "Overlay",
-                              icons={"Original": "image", "Mask only": "mask", "Coloured mask": "layers",
-                                     "Overlay": "eye"})
-        self.mode.changed.connect(lambda _m: self.refresh_view())
-        top.addWidget(self.mode)
-        top.addStretch(1)
-        center.addLayout(top)
-        self.missing_banner = Banner("warning")
-        center.addWidget(self.missing_banner)
-        self.none_banner = Banner("info")
-        center.addWidget(self.none_banner)
-        self.viewer = ImageViewer("Segmentation", placeholder="Load an image, then run segmentation")
-        center.addWidget(self.viewer, 1)
+        top.addWidget(label("YOLO Segmentation", "h2"))
+        top.addWidget(label("pretrained YOLO11m-seg · inference only", "hint"), 1)
+        root.addLayout(top)
 
-        stats = QHBoxLayout()
-        stats.setSpacing(10)
-        self.s_regions = StatCard("Detected regions", "components")
-        self.s_conf = StatCard("Detection confidence", "results")
-        self.s_time = StatCard("Inference time", "history")
-        self.s_device = StatCard("Inference device", "cpu")
-        for w in (self.s_regions, self.s_conf, self.s_time, self.s_device):
-            w.setMaximumHeight(118)
-            stats.addWidget(w)
-        center.addLayout(stats)
-        self.det_table = QTableWidget(0, 6)
-        self.det_table.setHorizontalHeaderLabels(["#", "Class", "Confidence", "Mask area (px)",
-                                                  "Mask area (% of image)", "Box x1, y1, x2, y2"])
-        self.det_table.verticalHeader().hide()
-        self.det_table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
-        self.det_table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
-        self.det_table.setMaximumHeight(130)
-        center.addWidget(self.det_table)
-        root.addLayout(center, 1)
+        side = self._build_steps()
+        main = self._build_results()
+        self.pane = ResponsivePane(main, side, breakpoint=650, side_min=300, side_max=350, ratio=0.30,
+                                   side_first=True, stacked_height_ratio=0.46)
+        root.addWidget(self.pane, 1)
+        on_resize(main, lambda w: self.mode.adapt(max(140, w - 280)))
 
         state.model_changed.connect(self.refresh_model)
         state.image_loaded.connect(self.refresh_all)
@@ -193,18 +83,191 @@ class YoloPage(QWidget):
         self._opacity_changed(self.opacity.value())
         self.refresh_all()
 
+    # ---------- left: workflow steps ----------
+    def _build_steps(self) -> QWidget:
+        side = SidePanel(spacing=10)
+        st = self.state.settings
+
+        self.step1 = Step(1, "Model")
+        self.model_badge = label("", "badge-info")
+        self.step1.right.addWidget(self.model_badge)
+        self.model_line = label("Brain Scan AI – YOLO11m-seg (class: tumor)", "muted", wrap=True)
+        self.step1.lay.addWidget(self.model_line)
+        self.model_detail = label("", "hint", wrap=True)
+        self.step1.lay.addWidget(self.model_detail)
+        mrow = QHBoxLayout()
+        self.load_btn = button("  Reload model", "reset")
+        self.load_btn.clicked.connect(self.load_model)
+        mrow.addWidget(self.load_btn, 1)
+        self.settings_btn = QToolButton()
+        set_icon(self.settings_btn, "settings")
+        self.settings_btn.setToolTip("Model settings (weights folder, device)")
+        self.settings_btn.clicked.connect(lambda: self.navigate("settings"))
+        mrow.addWidget(self.settings_btn)
+        self.step1.lay.addLayout(mrow)
+        side.add(self.step1)
+
+        self.step2 = Step(2, "Input image")
+        self.rb_original = QRadioButton("Original (recommended)")
+        self.rb_working = QRadioButton("Current working image")
+        self.rb_original.setChecked(True)
+        grp = QButtonGroup(self)
+        grp.addButton(self.rb_original)
+        grp.addButton(self.rb_working)
+        self.step2.lay.addWidget(self.rb_original)
+        self.step2.lay.addWidget(self.rb_working)
+        self.working_hint = label("", "hint", wrap=True)
+        self.step2.lay.addWidget(self.working_hint)
+        self.source_note = label("The model was trained on unprocessed MRI slices, so use the original. A processed "
+                                 "image can be used for comparison.", "hint", wrap=True)
+        self.step2.lay.addWidget(self.source_note)
+        side.add(self.step2)
+        # backwards-compatible combo used by older code/tests
+        self.source = QComboBox()
+        self.source.addItems(["Original image", "Current working image"])
+        self.source.hide()
+        self.rb_original.toggled.connect(lambda on: self.source.setCurrentIndex(0 if on else 1))
+        self.source.currentIndexChanged.connect(lambda i: (self.rb_original if i == 0 else self.rb_working)
+                                                .setChecked(True))
+
+        self.step3 = Step(3, "Settings")
+        self.conf_label = label("", "key")
+        self.step3.lay.addWidget(self.conf_label)
+        self.conf = QSlider(Qt.Orientation.Horizontal)
+        self.conf.setRange(1, 95)
+        self.conf.setValue(int(round(float(st.get("yolo_confidence")) * 100)))
+        self.conf.valueChanged.connect(self._conf_changed)
+        self.step3.lay.addWidget(self.conf)
+        adv = Collapsible("Advanced", expanded=False)
+        self.iou_label = label("", "key")
+        adv.add(self.iou_label)
+        self.iou = QSlider(Qt.Orientation.Horizontal)
+        self.iou.setRange(30, 90)
+        self.iou.setValue(int(round(float(st.get("yolo_iou")) * 100)))
+        self.iou.valueChanged.connect(self._iou_changed)
+        adv.add(self.iou)
+        adv.add(label("Inference size (model trained at 256 × 256)", "key", wrap=True))
+        self.imgsz = QComboBox()
+        self.imgsz.addItems(["256", "320", "416", "512", "640"])
+        self.imgsz.setCurrentText(str(st.get("yolo_imgsz") or DEFAULT_IMGSZ))
+        adv.add(self.imgsz)
+        self.step3.lay.addWidget(adv)
+        side.add(self.step3)
+
+        self.step4 = Step(4, "Run")
+        self.run_btn = button("  Run Segmentation", "play", "primary")
+        self.run_btn.setMinimumHeight(42)
+        self.run_btn.clicked.connect(self.run_inference)
+        self.step4.lay.addWidget(self.run_btn)
+        self.progress = QProgressBar()
+        self.progress.setRange(0, 0)
+        self.progress.setFixedHeight(6)
+        self.progress.hide()
+        self.step4.lay.addWidget(self.progress)
+        self.run_status = label("", "hint", wrap=True)
+        self.step4.lay.addWidget(self.run_status)
+        side.finish()
+        holder = QWidget()                       # step 4 stays pinned below the scrolling steps
+        holder.setObjectName("Transparent")
+        hl = QVBoxLayout(holder)
+        hl.setContentsMargins(0, 0, 0, 0)
+        hl.setSpacing(8)
+        hl.addWidget(side, 100)          # takes the space first (capped at its content height)
+        hl.addWidget(self.step4)
+        hl.addStretch(1)
+        self.steps_scroll = side
+        adv.toggled.connect(lambda _on: QTimer.singleShot(0, side.fit_content))
+        QTimer.singleShot(0, side.fit_content)
+        return holder
+
+    # ---------- right: results ----------
+    def _build_results(self) -> QWidget:
+        w = QWidget()
+        w.setObjectName("Transparent")
+        w.setMinimumWidth(320)
+        lay = QVBoxLayout(w)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(8)
+        bar = QHBoxLayout()
+        bar.setSpacing(8)
+        self.mode = Segmented(DISPLAY_MODES, "Overlay", icons=DISPLAY_ICONS)
+        self.mode.changed.connect(lambda _m: self.refresh_view())
+        bar.addWidget(self.mode)
+        bar.addStretch(1)
+        self.op_label = label("", "hint")
+        bar.addWidget(self.op_label)
+        self.opacity = QSlider(Qt.Orientation.Horizontal)
+        self.opacity.setRange(0, 100)
+        self.opacity.setFixedWidth(90)
+        self.opacity.setToolTip("Mask opacity")
+        self.opacity.setValue(int(round(float(self.state.settings.get("mask_opacity")) * 100)))
+        self.opacity.valueChanged.connect(self._opacity_changed)
+        bar.addWidget(self.opacity)
+        self.display_btn = QToolButton()
+        self.display_btn.setText("Options")
+        self.display_btn.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
+        set_icon(self.display_btn, "eye")
+        self.display_btn.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
+        menu = QMenu(self.display_btn)
+        self.act_contours = menu.addAction("Draw contours")
+        self.act_contours.setCheckable(True)
+        self.act_contours.setChecked(True)
+        self.act_labels = menu.addAction("Draw labels")
+        self.act_labels.setCheckable(True)
+        self.act_labels.setChecked(True)
+        menu.addSeparator()
+        self.act_save_mask = menu.addAction("Save mask…", lambda: self.save("mask"))
+        self.act_save_color = menu.addAction("Save coloured mask…", lambda: self.save("colored"))
+        self.act_save_overlay = menu.addAction("Save overlay…", lambda: self.save("overlay"))
+        self.act_contours.toggled.connect(self.refresh_view)
+        self.act_labels.toggled.connect(self.refresh_view)
+        self.display_btn.setMenu(menu)
+        bar.addWidget(self.display_btn)
+        lay.addLayout(bar)
+        # compatibility aliases (checkbox-like API used elsewhere)
+        self.cb_contours, self.cb_labels = _ActionCheck(self.act_contours), _ActionCheck(self.act_labels)
+
+        self.missing_banner = Banner("warning")
+        lay.addWidget(self.missing_banner)
+        self.none_banner = Banner("info")
+        lay.addWidget(self.none_banner)
+        self.viewer = ImageViewer("Segmentation", placeholder="Open an image, then press Run Segmentation")
+        self.viewer.setMinimumHeight(150)
+        lay.addWidget(self.viewer, 1)
+
+        self.s_regions = StatCard("Detected regions", "components", compact=True)
+        self.s_conf = StatCard("Highest confidence", "results", compact=True)
+        self.s_time = StatCard("Inference time", "history", compact=True)
+        self.s_device = StatCard("Device", "cpu", compact=True)
+        self.metrics = FlowGrid(min_item_width=150, max_cols=4, spacing=8)
+        self.metrics.set_items([self.s_regions, self.s_conf, self.s_time, self.s_device])
+        lay.addWidget(self.metrics)
+        self.det_table = QTableWidget(0, 5)
+        self.det_table.setHorizontalHeaderLabels(["#", "Class", "Confidence", "Mask area", "Box (x1, y1, x2, y2)"])
+        self.det_table.verticalHeader().hide()
+        self.det_table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
+        self.det_table.horizontalHeader().setMinimumSectionSize(30)
+        self.det_table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        self.det_table.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
+        self.det_table.setFixedHeight(88)
+        lay.addWidget(self.det_table)
+        return w
+
+    def resizeEvent(self, event) -> None:  # noqa: N802
+        super().resizeEvent(event)
+        self.det_table.setVisible(self.height() >= 560)
+
     # ---------- helpers ----------
     def _source_image(self) -> tuple[np.ndarray | None, str]:
         s = self.state
-        if self.source.currentIndex() == 0:
+        if self.rb_original.isChecked():
             return s.original, "Original image"
         return s.working_image(), f"Working image ({s.working_label()})"
 
     def _update_source_label(self) -> None:
+        self.rb_working.setToolTip(self.state.working_label())
+        self.working_hint.setText(f"Working image: {self.state.working_label()}")
         self.source.setItemText(1, f"Current working image — {self.state.working_label()}")
-
-    def _source_changed(self, _i: int) -> None:
-        self._update_source_label()
 
     def _conf_changed(self, v: int, rerun: bool = True) -> None:
         c = v / 100
@@ -216,51 +279,67 @@ class YoloPage(QWidget):
                 self.refresh_view()   # filtering an existing result is exact (no re-run needed)
             elif rerun:
                 self.run_status.setText(f"Threshold lowered below {run.result.conf_threshold:.2f} — re-running "
-                                        "inference to include lower-confidence detections…")
+                                        "inference to include weaker detections…")
                 self._rerun_timer.start()
 
     def _iou_changed(self, v: int) -> None:
         self.iou_label.setText(f"NMS IoU threshold: {v / 100:.2f}")
 
     def _opacity_changed(self, v: int) -> None:
-        self.op_label.setText(f"Mask opacity: {v} %")
+        self.op_label.setText(f"Opacity {v} %")
         self.state.settings.set("mask_opacity", v / 100, save=False)
         self.refresh_view()
 
     # ---------- model ----------
     def refresh_model(self) -> None:
+        QTimer.singleShot(0, self.steps_scroll.fit_content)
         m = self.state.model
         role = {ModelState.READY: "badge-ok", ModelState.LOADING: "badge-info",
                 ModelState.NOT_CHECKED: "badge-info"}.get(m.state, "badge-err")
-        self.model_badge.setText(m.state.value)
+        self.model_badge.setText({ModelState.READY: "Loaded", ModelState.LOADING: "Loading…",
+                                  ModelState.NOT_CHECKED: "Not loaded"}.get(m.state, "Not loaded"))
         set_role(self.model_badge, role)
         missing = m.state in (ModelState.MISSING_WEIGHTS, ModelState.MISSING_LIBRARIES, ModelState.ERROR)
-        self.model_msg.setText("" if missing else m.message)
-        self.model_msg.setVisible(not missing and bool(m.message))
-        info = m.info
         if m.state == ModelState.READY:
-            self.model_table.set_data({
-                "Classes": ", ".join(f"{k}: {v}" for k, v in info.class_names.items()),
-                "Task": info.task, "Device": info.device_name,
-                "Weights": info.weights_path.name if info.weights_path else "—",
-                "Load time": f"{info.load_ms:.0f} ms",
-            })
+            classes = ", ".join(m.info.class_names.values())
+            self.model_detail.setText(f"Device: {m.info.device_name} · classes: {classes} · "
+                                      f"{m.info.weights_path.name if m.info.weights_path else ''}")
+        elif m.state == ModelState.LOADING:
+            self.model_detail.setText("Importing PyTorch and loading the weights…")
+        elif missing:
+            self.model_detail.setText({ModelState.MISSING_WEIGHTS: "Weights file not found — see the message on "
+                                       "the right or open Model settings.",
+                                       ModelState.MISSING_LIBRARIES: "PyTorch / Ultralytics are not installed.",
+                                       ModelState.ERROR: "The model could not be loaded."}[m.state])
         else:
-            self.model_table.set_data({"Weights": info.weights_path.name if info.weights_path else "not found"})
+            self.model_detail.setText("Weights found — press Reload model to load them.")
+        self.step1.set_done(m.state == ModelState.READY)
+        self.load_btn.setText("  Load model" if m.state != ModelState.READY else "  Reload model")
         self.missing_banner.set_text(m.message)
         self.missing_banner.setVisible(missing)
         self.load_btn.setEnabled(m.state != ModelState.LOADING)
         self._update_run_enabled()
 
     def _update_run_enabled(self) -> None:
-        ok = self.state.model.ready and self.state.has_image and not self._running
+        s = self.state
+        ok = s.model.ready and s.has_image and not self._running
         self.run_btn.setEnabled(ok)
-        if not self.state.has_image:
-            self.run_btn.setToolTip("Load an image first")
-        elif not self.state.model.ready:
-            self.run_btn.setToolTip("The model is not loaded")
+        if self._running:
+            return
+        if not s.has_image:
+            reason = "Open an MRI image first."
+        elif not s.model.ready:
+            reason = "The model is not loaded yet (step 1)."
         else:
-            self.run_btn.setToolTip("")
+            reason = ""
+        self.run_btn.setToolTip(reason)
+        if reason and (not self.run_status.text() or self.run_status.property("is_reason")):
+            self.run_status.setText(reason)
+            self.run_status.setProperty("is_reason", True)
+        elif not reason and self.run_status.property("is_reason"):
+            self.run_status.setText("Ready — press Run Segmentation.")
+            self.run_status.setProperty("is_reason", True)
+        self.step2.set_done(s.has_image)
 
     # ---------- inference ----------
     def run_inference(self) -> None:
@@ -269,26 +348,27 @@ class YoloPage(QWidget):
         s = self.state
         img, src_label = self._source_image()
         if img is None:
-            QMessageBox.information(self, "No image", "Load an MRI image first.")
+            self.run_status.setText("Open an MRI image first.")
             return
         if not s.model.ready:
-            QMessageBox.information(self, "Model not ready", s.model.message or "The model is not loaded.")
+            self.run_status.setText(s.model.message.splitlines()[0] if s.model.message else "The model is not loaded.")
             return
         conf = self.conf.value() / 100
         iou = self.iou.value() / 100
         imgsz = int(self.imgsz.currentText())
         self._running = True
         self.progress.show()
+        self.run_status.setProperty("is_reason", False)
         self.run_status.setText(f"Running inference on {s.model.info.device_name}…")
-        self._update_run_enabled()
+        self.run_btn.setEnabled(False)
         src = img.copy()
 
         def done(result, _ms):
             self._running = False
             self.progress.hide()
             self.state.set_segmentation(SegmentationRun(result, src_label, src))
-            self.run_status.setText(f"Done — {result.count} region(s) at confidence ≥ {conf:.2f}, "
-                                    f"{result.inference_ms:.0f} ms on {result.device}.")
+            self.run_status.setText(f"Done — {result.count} region(s) at confidence ≥ {conf:.2f} in "
+                                    f"{result.inference_ms:.0f} ms. Next: Results & Evaluation.")
             self.state.status_message.emit("YOLO segmentation finished", 5000)
             self._update_run_enabled()
 
@@ -321,7 +401,8 @@ class YoloPage(QWidget):
             return binary_mask_image(res)
         if mode == "Coloured mask":
             return colored_mask(res)
-        return render_overlay(run.source_image, res, opacity, self.cb_contours.isChecked(), self.cb_labels.isChecked())
+        return render_overlay(run.source_image, res, opacity, self.act_contours.isChecked(),
+                              self.act_labels.isChecked())
 
     def refresh_view(self) -> None:
         s = self.state
@@ -332,14 +413,14 @@ class YoloPage(QWidget):
         if run is None:
             self.viewer.set_title("Input preview" if img is not None else "Segmentation")
         else:
-            self.viewer.set_title(f"{mode} — model prediction on: {run.source_label}")
+            self.viewer.set_title(f"{mode} — prediction on {run.source_label.lower()}")
         self.viewer.set_image(img, keep_view=True)
         has_res = res is not None
-        for b in (self.save_overlay_btn,):
-            b.setEnabled(has_res)
         mask_ok = has_res and res.has_mask
-        self.save_mask_btn.setEnabled(mask_ok)
-        self.save_color_btn.setEnabled(mask_ok)
+        self.act_save_overlay.setEnabled(has_res)
+        self.act_save_mask.setEnabled(mask_ok)
+        self.act_save_color.setEnabled(mask_ok)
+        self.step4.set_done(has_res)
         if not has_res:
             self.none_banner.hide()
             self.s_regions.set("—", "Run segmentation")
@@ -352,26 +433,23 @@ class YoloPage(QWidget):
             return
         if res.count == 0:
             self.none_banner.set_text(
-                f"No region was detected by the model at confidence ≥ {res.conf_threshold:.2f}. "
-                "No mask has been generated. You may lower the confidence threshold to inspect weaker predictions.")
+                f"No region was detected by the model at confidence ≥ {res.conf_threshold:.2f}. No mask has been "
+                "generated. You can lower the confidence threshold to inspect weaker predictions.")
             self.none_banner.show()
         else:
             self.none_banner.hide()
-        self.s_regions.set(str(res.count), f"at confidence ≥ {res.conf_threshold:.2f}")
+        self.s_regions.set(str(res.count), f"confidence ≥ {res.conf_threshold:.2f}")
         mc = res.max_confidence()
-        self.s_conf.set(f"{mc:.2f}" if mc is not None else "—",
-                        "highest score" + (f" · {', '.join(f'{d.confidence:.2f}' for d in res.detections[1:4])}"
-                                           if res.count > 1 else ""))
+        self.s_conf.set(f"{mc:.2f}" if mc is not None else "—", "class: tumor" if res.count else "")
         sp = res.speed
-        cap = (f"pre {sp.get('preprocess', 0):.0f} · infer {sp.get('inference', 0):.0f} · post "
-               f"{sp.get('postprocess', 0):.0f} ms") if sp else "wall-clock"
+        cap = (f"model {sp.get('inference', 0):.0f} ms · total wall-clock") if sp else "wall-clock"
         self.s_time.set(f"{res.inference_ms:.0f} ms", cap)
         dev = res.device
-        self.s_device.set(dev.split(" – ")[0], dev if " – " in dev else "imgsz " + str(res.imgsz))
+        self.s_device.set(dev.split(" – ")[0], f"input {res.imgsz} px")
         total = res.image_shape[0] * res.image_shape[1]
         self.det_table.setRowCount(res.count)
         for r, d in enumerate(res.detections):
-            vals = [r + 1, d.class_name, f"{d.confidence:.3f}", d.area_px, f"{100 * d.area_px / total:.2f} %",
+            vals = [r + 1, d.class_name, f"{d.confidence:.3f}", f"{d.area_px} px ({100 * d.area_px / total:.2f} %)",
                     ", ".join(f"{v:.0f}" for v in d.box)]
             for c, v in enumerate(vals):
                 self.det_table.setItem(r, c, QTableWidgetItem(str(v)))
@@ -387,11 +465,11 @@ class YoloPage(QWidget):
         if res is None or s.segmentation is None:
             return
         if what in ("mask", "colored") and not res.has_mask:
-            QMessageBox.information(self, "No mask", "The model detected no region, so there is no mask to save.")
+            self.run_status.setText("The model detected no region, so there is no mask to save.")
             return
         img = {"mask": lambda: binary_mask_image(res), "colored": lambda: colored_mask(res),
                "overlay": lambda: render_overlay(s.segmentation.source_image, res, self.opacity.value() / 100,
-                                                 self.cb_contours.isChecked(), self.cb_labels.isChecked())}[what]()
+                                                 self.act_contours.isChecked(), self.act_labels.isChecked())}[what]()
         stem = safe_stem(s.image.name if s.image else "image")
         default = Path(s.settings.get("export_dir")) / f"{stem}_yolo_{what}_{timestamp()}.png"
         default.parent.mkdir(parents=True, exist_ok=True)
@@ -405,3 +483,16 @@ class YoloPage(QWidget):
             return
         s.settings.add_recent_export(str(out))
         s.status_message.emit(f"Saved {out}", 6000)
+
+
+class _ActionCheck:
+    """Tiny adapter so code can treat a checkable menu action like a check box."""
+
+    def __init__(self, action) -> None:
+        self.action = action
+
+    def isChecked(self) -> bool:  # noqa: N802
+        return self.action.isChecked()
+
+    def setChecked(self, v: bool) -> None:  # noqa: N802
+        self.action.setChecked(v)

@@ -9,7 +9,7 @@ from utils.paths import default_export_dir, user_data_dir
 
 DEFAULTS: dict[str, Any] = {
     "theme": "Dark Medical Studio",
-    "display_mode": "Side by side",          # Original | Processed | Side by side | Slider
+    "display_mode": "Side by side",          # kept for compatibility (no longer shown in Settings)
     "yolo_confidence": 0.25,
     "yolo_iou": 0.70,
     "yolo_imgsz": 256,
@@ -28,6 +28,7 @@ class AppSettings:
     def __init__(self, path: Path | None = None) -> None:
         self.path = path or (user_data_dir() / "settings.json")
         self._data: dict[str, Any] = dict(DEFAULTS)
+        self.session_exports = 0          # files exported since the application started
         self.load()
 
     def load(self) -> None:
@@ -55,6 +56,7 @@ class AppSettings:
             self.save()
 
     def add_recent_export(self, path: str) -> None:
+        self.session_exports += 1
         items = [p for p in self.get("recent_exports", []) if p != path]
         items.insert(0, path)
         self.set("recent_exports", items[:12])

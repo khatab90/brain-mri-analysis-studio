@@ -23,6 +23,18 @@ def clear_layout(layout) -> None:
             clear_layout(item.layout())
 
 
+def breakable(text: str) -> str:
+    """Insert invisible break opportunities into long unbroken tokens (file names, paths) so a
+    word-wrapped label can wrap them instead of being clipped."""
+    out = []
+    for tok in text.split(" "):
+        if len(tok) > 16:
+            for ch in ("_", "/", "\\", ".", "-"):
+                tok = tok.replace(ch, ch + "\u200b")
+        out.append(tok)
+    return " ".join(out)
+
+
 def label(text: str = "", role: str | None = None, wrap: bool = False, selectable: bool = False) -> QLabel:
     lbl = QLabel(text)
     if role:
@@ -106,6 +118,10 @@ class KeyValueTable(QWidget):
         self.grid.setColumnStretch(1, 1)
         self.grid.setAlignment(Qt.AlignmentFlag.AlignTop)
         self.key_width = key_width
+        # keys get a preferred share, never a hard minimum that could overflow narrow panels
+        self.grid.setColumnMinimumWidth(0, min(key_width or 90, 110))
+        self.grid.setColumnStretch(0, 2)
+        self.grid.setColumnStretch(1, 3)
 
     def set_data(self, data: dict[str, Any] | Iterable[tuple[str, Any]]) -> None:
         """Update in place: existing label pairs are reused, extra ones removed (no flicker)."""
@@ -114,11 +130,10 @@ class KeyValueTable(QWidget):
             self._pairs: list[tuple[QLabel, QLabel]] = []
         while len(self._pairs) < len(items):
             r = len(self._pairs)
-            kl = label("", "key")
+            kl = label("", "key", wrap=True)
             kl.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop)
-            if self.key_width:
-                kl.setMinimumWidth(self.key_width)
             vl = label("", "value", wrap=True, selectable=True)
+            vl.setMinimumWidth(40)
             self.grid.addWidget(kl, r, 0)
             self.grid.addWidget(vl, r, 1)
             self._pairs.append((kl, vl))
@@ -131,7 +146,7 @@ class KeyValueTable(QWidget):
                 w.deleteLater()
         for (kl, vl), (k, v) in zip(self._pairs, items):
             kl.setText(str(k))
-            vl.setText(str(v))
+            vl.setText(breakable(str(v)))
 
 
 class Segmented(QFrame):
@@ -161,6 +176,29 @@ class Segmented(QFrame):
         self.set_current(current or options[0], emit=False)
         self.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
 
+    def full_width(self) -> int:
+        compact = getattr(self, "_compact", False)
+        if compact:
+            self.set_compact(False)
+        w = self.sizeHint().width()
+        if compact:
+            self.set_compact(True)
+        return w
+
+    def set_compact(self, on: bool) -> None:
+        """Icon-only buttons (text moves to the tooltip) when space is short."""
+        if getattr(self, "_compact", False) == on:
+            return
+        self._compact = on
+        for text, b in self.buttons.items():
+            has_icon = not b.icon().isNull()
+            b.setText("" if (on and has_icon) else text)
+            b.setToolTip(text if on else "")
+        self.adjustSize()
+
+    def adapt(self, available: int) -> None:
+        self.set_compact(self.full_width() > available)
+
     def set_current(self, opt: str, emit: bool = True) -> None:
         if opt in self.buttons:
             b = self.buttons[opt]
@@ -181,28 +219,36 @@ class Segmented(QFrame):
 
 
 class StatCard(QFrame):
-    def __init__(self, title: str, icon_name: str, parent: QWidget | None = None) -> None:
+    """Compact metric: small title, large value, one-line caption (elided, never clipped)."""
+
+    def __init__(self, title: str, icon_name: str, parent: QWidget | None = None, compact: bool = False) -> None:
         super().__init__(parent)
+        from ui.widgets.responsive import ElidedLabel
         self.setObjectName("Card")
         lay = QVBoxLayout(self)
-        lay.setContentsMargins(16, 14, 16, 14)
-        lay.setSpacing(4)
+        m = 10 if compact else 14
+        lay.setContentsMargins(m + 2, m, m + 2, m)
+        lay.setSpacing(2)
         top = QHBoxLayout()
+        top.setSpacing(6)
         from ui.widgets.icons import pixmap
         ic = QLabel()
-        ic.setPixmap(pixmap(icon_name, None, 18))
+        ic.setPixmap(pixmap(icon_name, None, 16))
         top.addWidget(ic)
-        top.addWidget(label(title, "muted"))
-        top.addStretch(1)
+        self.title = ElidedLabel(title, "muted")
+        top.addWidget(self.title, 1)
         lay.addLayout(top)
-        self.value = label("0", "stat")
+        self.value = ElidedLabel("0", "metric" if compact else "stat")
         lay.addWidget(self.value)
-        self.caption = label("", "small", wrap=True)
+        self.caption = ElidedLabel("", "small")
         lay.addWidget(self.caption)
+        self.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed)
 
     def set(self, value: str, caption: str = "") -> None:
         self.value.setText(value)
         self.caption.setText(caption)
+        self.value.update()
+        self.caption.update()
 
 
 class Banner(QFrame):

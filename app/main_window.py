@@ -14,7 +14,6 @@ from ui.dashboard import DashboardPage
 from ui.image_workspace import ImageWorkspacePage
 from ui.processing_workspace import ProcessingPage
 from ui.yolo_analysis import YoloPage
-from ui.comparison import ComparisonPage
 from ui.results import ResultsPage
 from ui.settings_page import SettingsPage
 from ui.widgets.icons import refresh_icons
@@ -31,7 +30,7 @@ class MainWindow(QMainWindow):
         ico = asset_path("icons", "app.ico")
         if ico.exists():
             self.setWindowIcon(QIcon(str(ico)))
-        self.setMinimumSize(1100, 700)
+        self.setMinimumSize(800, 480)
 
         root = QWidget()
         root.setObjectName("Root")
@@ -50,7 +49,6 @@ class MainWindow(QMainWindow):
             "image": ImageWorkspacePage(state, self.navigate, self.open_image_dialog, self.open_image_path),
             "processing": ProcessingPage(state, self.navigate),
             "yolo": YoloPage(state, self.navigate, self.load_model),
-            "comparison": ComparisonPage(state, self.navigate),
             "results": ResultsPage(state, self.navigate),
             "settings": SettingsPage(state, self.navigate, self.load_model, self.change_theme),
         }
@@ -77,8 +75,18 @@ class MainWindow(QMainWindow):
         self._update_status()
         QTimer.singleShot(250, self.startup_model_check)
 
+    COMPACT_NAV_BELOW = 1180   # logical px: icon-only navigation on smaller windows
+
+    def resizeEvent(self, event) -> None:  # noqa: N802
+        super().resizeEvent(event)
+        self.nav.set_compact(self.width() < self.COMPACT_NAV_BELOW)
+
     # ---------- navigation ----------
     def navigate(self, key: str, animate: bool = True) -> None:
+        if key == "comparison":           # comparison now lives inside Results & Evaluation
+            self.navigate("results", animate)
+            self.pages["results"].show_tab("compare")
+            return
         page = self.pages.get(key)
         if page is None:
             return

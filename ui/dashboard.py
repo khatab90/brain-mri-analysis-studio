@@ -1,18 +1,63 @@
-"""Dashboard — first screen."""
+"""Dashboard — first screen: open an image, see the workflow and the session status."""
 from __future__ import annotations
 
 from pathlib import Path
 
 from PySide6.QtCore import Qt, QUrl
 from PySide6.QtGui import QDesktopServices
-from PySide6.QtWidgets import (QGridLayout, QHBoxLayout, QLabel, QListWidget, QListWidgetItem, QScrollArea,
-                               QVBoxLayout, QWidget)
+from PySide6.QtWidgets import (QFrame, QHBoxLayout, QLabel, QListWidget, QListWidgetItem, QScrollArea,
+                               QSizePolicy, QVBoxLayout, QWidget)
 
 from app.state import AppState
 from core.segmentation import ModelState
-from ui.widgets.common import Banner, Card, KeyValueTable, StatCard, button, label
+from ui.widgets.common import Banner, Card, StatCard, button, label, set_role
 from ui.widgets.icons import logo_pixmap
+from ui.widgets.responsive import ElidedLabel, FlowGrid
 from utils.file_manager import ensure_dir
+from utils.validators import SUPPORTED_EXTENSIONS
+
+WORKFLOW = [
+    ("open", "Open an MRI image", "image", "Load PNG, JPG, BMP or TIFF"),
+    ("process", "Process (optional)", "processing", "Enhance, filter, threshold"),
+    ("segment", "Run YOLO segmentation", "yolo", "Pretrained YOLO11m-seg"),
+    ("evaluate", "Evaluate", "results", "Compare, Dice / IoU with a mask"),
+    ("export", "Export results", "results", "Images and PDF report"),
+]
+
+
+class WorkflowStep(QFrame):
+    def __init__(self, number: int, title: str, hint: str, on_click) -> None:
+        super().__init__()
+        self.setObjectName("WorkflowStep")
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._on_click = on_click
+        lay = QHBoxLayout(self)
+        lay.setContentsMargins(10, 9, 10, 9)
+        lay.setSpacing(9)
+        self.badge = QLabel(str(number))
+        self.badge.setProperty("role", "step-idle")
+        lay.addWidget(self.badge, 0, Qt.AlignmentFlag.AlignTop)
+        col = QVBoxLayout()
+        col.setSpacing(1)
+        self.title = ElidedLabel(title, "h3")
+        self.hint = ElidedLabel(hint, "hint")
+        col.addWidget(self.title)
+        col.addWidget(self.hint)
+        lay.addLayout(col, 1)
+        self.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed)
+        self.number = number
+
+    def set_state(self, done: bool, is_next: bool) -> None:
+        self.setProperty("done", done)
+        self.setProperty("next", is_next)
+        set_role(self.badge, "step-done" if done else ("step" if is_next else "step-idle"))
+        self.badge.setText("✓" if done else str(self.number))
+        self.style().unpolish(self)
+        self.style().polish(self)
+
+    def mouseReleaseEvent(self, event) -> None:  # noqa: N802
+        self._on_click()
+        super().mouseReleaseEvent(event)
 
 
 class DashboardPage(QWidget):
@@ -25,153 +70,161 @@ class DashboardPage(QWidget):
         outer.setContentsMargins(0, 0, 0, 0)
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         outer.addWidget(scroll)
         body = QWidget()
         body.setObjectName("Transparent")
         scroll.setWidget(body)
         lay = QVBoxLayout(body)
-        lay.setContentsMargins(28, 24, 28, 24)
+        lay.setContentsMargins(26, 22, 26, 22)
         lay.setSpacing(16)
 
         # header
         head = QHBoxLayout()
-        head.setSpacing(16)
+        head.setSpacing(14)
         logo = QLabel()
-        logo.setPixmap(logo_pixmap(64))
+        logo.setPixmap(logo_pixmap(54))
         head.addWidget(logo, 0, Qt.AlignmentFlag.AlignTop)
         tl = QVBoxLayout()
-        tl.setSpacing(4)
-        tl.addWidget(label("Brain MRI Analysis Studio", "h1"))
-        tl.addWidget(label(
-            "An academic Digital Image Processing workstation for brain MRI: interactive preprocessing, "
-            "enhancement, filtering, edge detection, thresholding, morphology and connected components — "
-            "compared with tumour-region segmentation from a pretrained YOLO11m-seg model.", "muted", wrap=True))
+        tl.setSpacing(3)
+        tl.addWidget(label("Brain MRI Analysis Studio", "h1", wrap=True))
+        tl.addWidget(label("Digital Image Processing and pretrained YOLO11 tumour-region segmentation for brain "
+                           "MRI — an academic, offline workstation.", "muted", wrap=True))
         head.addLayout(tl, 1)
         lay.addLayout(head)
 
-        # model banner
         self.banner = Banner("warning")
-        b_settings = button("Model settings", "settings")
+        b_settings = button("Open Settings", "settings")
         b_settings.clicked.connect(lambda: self.navigate("settings"))
         self.banner.actions.addWidget(b_settings)
         lay.addWidget(self.banner)
 
-        # stats
-        grid = QGridLayout()
-        grid.setSpacing(14)
-        self.st_images = StatCard("Images loaded (this session)", "image")
-        self.st_ops = StatCard("Processing operations applied", "process")
-        self.st_seg = StatCard("Segmentation runs completed", "ai")
-        self.st_model = StatCard("YOLO model status", "cpu")
-        for i, w in enumerate((self.st_images, self.st_ops, self.st_seg, self.st_model)):
-            grid.addWidget(w, 0, i)
-        lay.addLayout(grid)
+        # primary actions
+        act = QHBoxLayout()
+        act.setSpacing(10)
+        self.open_btn = button("  Open MRI Image", "open", "primary")
+        self.open_btn.setMinimumHeight(44)
+        self.open_btn.clicked.connect(self.open_dialog)
+        act.addWidget(self.open_btn)
+        self.start_btn = button("  Start Analysis", "play")
+        self.start_btn.setMinimumHeight(44)
+        self.start_btn.clicked.connect(lambda: self.navigate("processing"))
+        act.addWidget(self.start_btn)
+        exts = ", ".join(e.upper().lstrip(".") for e in SUPPORTED_EXTENSIONS)
+        self.action_hint = label(f"Supported formats: {exts}. You can also drag an image onto the Image "
+                                 "Workspace.", "hint", wrap=True)
+        act.addWidget(self.action_hint, 1)
+        lay.addLayout(act)
 
+        # session statistics (real counters)
+        self.st_images = StatCard("Images loaded this session", "image", compact=True)
+        self.st_ops = StatCard("Processing operations applied", "process", compact=True)
+        self.st_model = StatCard("YOLO model", "cpu", compact=True)
+        stats = FlowGrid(min_item_width=210, max_cols=3)
+        stats.set_items([self.st_images, self.st_ops, self.st_model])
+        lay.addWidget(stats)
+
+        # workflow guide
+        lay.addWidget(label("Workflow", "h2"))
+        self.steps: dict[str, WorkflowStep] = {}
+        tiles = []
+        for i, (key, title, page, hint) in enumerate(WORKFLOW, start=1):
+            st = WorkflowStep(i, title, hint, lambda p=page, k=key: self._step_clicked(k, p))
+            self.steps[key] = st
+            tiles.append(st)
+        flow = FlowGrid(min_item_width=190, max_cols=5, spacing=8)
+        flow.set_items(tiles)
+        lay.addWidget(flow)
+
+        # recent activity
+        rec = Card("Recent activity", icon_name="history")
         row = QHBoxLayout()
-        row.setSpacing(14)
-        # quick actions
-        qa = Card("Quick actions", icon_name="play")
-        actions = [
-            ("Open MRI Image", "open", self.open_dialog, "Load PNG, JPG, BMP or TIFF"),
-            ("Start Image Processing", "process", lambda: self.navigate("processing"), "10-stage DIP pipeline"),
-            ("Run YOLO Segmentation", "ai", lambda: self.navigate("yolo"), "Pretrained YOLO11m-seg"),
-            ("Open Previous Results", "folder", self.open_results_folder, "Exported images and reports"),
-        ]
-        qgrid = QGridLayout()
-        qgrid.setSpacing(10)
-        self.quick_buttons = {}
-        for i, (text, ic, fn, tip) in enumerate(actions):
-            b = button(f"  {text}", ic, "primary" if i == 0 else "quick", tip)
-            b.setMinimumHeight(48)
-            b.clicked.connect(fn)
-            qgrid.addWidget(b, i // 2, i % 2)
-            self.quick_buttons[text] = b
-        qa.add_layout(qgrid)
-        qa.finish()
-        row.addWidget(qa, 3)
-
-        sess = Card("Session", icon_name="history")
-        self.session_table = KeyValueTable(key_width=130)
-        sess.add(self.session_table)
-        self.reopen_btn = button("Reopen last image", "open")
+        row.setSpacing(10)
+        self.last_label = label("", "muted", wrap=True)
+        row.addWidget(self.last_label, 1)
+        self.reopen_btn = button("Reopen", "open")
         self.reopen_btn.clicked.connect(self.reopen_last)
-        sess.add(self.reopen_btn)
-        sess.finish()
-        row.addWidget(sess, 2)
-        lay.addLayout(row)
-
-        row2 = QHBoxLayout()
-        row2.setSpacing(14)
-        rec = Card("Recent exports", icon_name="export")
+        row.addWidget(self.reopen_btn, 0, Qt.AlignmentFlag.AlignTop)
+        rec.add_layout(row)
         self.recent = QListWidget()
-        self.recent.setMinimumHeight(140)
+        self.recent.setMaximumHeight(130)
         self.recent.itemDoubleClicked.connect(self._open_recent)
         rec.add(self.recent)
-        rec.add(label("Double-click to open a file.", "small"))
-        row2.addWidget(rec, 3)
-
-        about = Card("About this project", icon_name="learn")
-        about.add(label(
-            "Every operation runs a real algorithm on a copy of the loaded image — the original is never "
-            "modified. The AI module only loads the published pretrained weights (single class: tumor); "
-            "it does not train or fine-tune anything.\n\n"
-            "Outputs are for education and research. Model predictions are not ground truth and not a "
-            "medical diagnosis.", "muted", wrap=True))
-        about.finish()
-        row2.addWidget(about, 2)
-        lay.addLayout(row2)
+        frow = QHBoxLayout()
+        frow.addWidget(label("Double-click an export to open it.", "hint"), 1)
+        folder_btn = button("Open output folder", "folder")
+        folder_btn.clicked.connect(self.open_results_folder)
+        frow.addWidget(folder_btn)
+        rec.add_layout(frow)
+        lay.addWidget(rec)
+        lay.addWidget(label("Educational and research use. Model predictions are not ground truth and not a "
+                            "medical diagnosis.", "hint", wrap=True))
         lay.addStretch(1)
 
-        state.stats_changed.connect(self.refresh)
-        state.model_changed.connect(self.refresh)
-        state.image_loaded.connect(self.refresh)
+        for sig in (state.stats_changed, state.model_changed, state.image_loaded, state.segmentation_changed,
+                    state.history_changed):
+            sig.connect(self.refresh)
         state.settings_changed.connect(lambda _k: self.refresh())
         self.refresh()
 
     def on_show(self) -> None:
         self.refresh()
 
+    def _step_clicked(self, key: str, page: str) -> None:
+        if key == "open" and not self.state.has_image:
+            self.open_dialog()
+        else:
+            self.navigate(page)
+
     def refresh(self) -> None:
         s = self.state
         self.st_images.set(str(s.images_loaded), "Counted since the application started")
-        self.st_ops.set(str(s.operations_run), "Successful operations recorded in history")
-        self.st_seg.set(str(s.segmentations_run), "YOLO inference runs this session")
+        self.st_ops.set(str(s.operations_run), "Successful operations in the history")
         m = s.model
         caption = {
-            ModelState.READY: m.info.device_name,
-            ModelState.LOADING: "Importing PyTorch and loading weights…",
-            ModelState.MISSING_WEIGHTS: "Place yolov11-seg-brain.pt in models/",
-            ModelState.MISSING_LIBRARIES: "PyTorch / Ultralytics not installed",
-            ModelState.ERROR: "See Settings for details",
-            ModelState.NOT_CHECKED: "Weights found — not loaded",
+            ModelState.READY: f"Loaded · {m.info.device_name}",
+            ModelState.LOADING: "Loading weights…",
+            ModelState.MISSING_WEIGHTS: "Weights file missing",
+            ModelState.MISSING_LIBRARIES: "PyTorch / Ultralytics missing",
+            ModelState.ERROR: "Could not be loaded",
+            ModelState.NOT_CHECKED: "Not loaded yet",
         }[m.state]
         self.st_model.set(m.state.value, caption)
+        missing = m.state in (ModelState.MISSING_WEIGHTS, ModelState.MISSING_LIBRARIES, ModelState.ERROR)
+        self.banner.set_text(m.message)
+        self.banner.setVisible(missing)
 
-        if m.state in (ModelState.MISSING_WEIGHTS, ModelState.MISSING_LIBRARIES, ModelState.ERROR):
-            self.banner.set_text(m.message)
-            self.banner.show()
-        else:
-            self.banner.hide()
+        has = s.has_image
+        self.start_btn.setEnabled(has)
+        self.start_btn.setToolTip("" if has else "Open an MRI image first")
+        done = {
+            "open": has,
+            "process": s.operations_run > 0 and has,
+            "segment": s.segmentation is not None,
+            "evaluate": s.evaluation is not None,
+            "export": s.settings.session_exports > 0,
+        }
+        nxt = next((k for k in ("open", "segment", "evaluate", "export") if not done[k]), None)
+        for k, st in self.steps.items():
+            st.set_state(done[k], k == nxt)
 
         last = s.settings.get("last_image") or ""
-        current = f"{s.image.name} ({s.image.width}×{s.image.height})" if s.image else "None"
-        self.session_table.set_data({
-            "Current image": current,
-            "Last opened image": Path(last).name if last else "—",
-            "Location": str(Path(last).parent) if last else "—",
-            "History entries": str(len(s.history.entries)),
-            "Export folder": s.settings.get("export_dir"),
-        })
-        self.reopen_btn.setEnabled(bool(last) and Path(last).is_file())
+        if s.image:
+            self.last_label.setText(f"Current image: {s.image.name}  ({s.image.width} × {s.image.height} px)")
+        elif last:
+            self.last_label.setText(f"Last opened: {Path(last).name}\n{Path(last).parent}")
+        else:
+            self.last_label.setText("No image opened yet.")
+        self.reopen_btn.setVisible(bool(last) and Path(last).is_file() and not s.has_image)
 
         self.recent.clear()
-        items = [p for p in s.settings.get("recent_exports", []) if Path(p).exists()]
+        items = [p for p in s.settings.get("recent_exports", []) if Path(p).exists()][:6]
         if not items:
-            it = QListWidgetItem("No exports yet — results you save will appear here.")
+            it = QListWidgetItem("No exports yet — saved images and reports will appear here.")
             it.setFlags(Qt.ItemFlag.NoItemFlags)
             self.recent.addItem(it)
         for p in items:
-            it = QListWidgetItem(f"{Path(p).name}    —    {Path(p).parent}")
+            it = QListWidgetItem(Path(p).name)
             it.setData(Qt.ItemDataRole.UserRole, p)
             it.setToolTip(p)
             self.recent.addItem(it)

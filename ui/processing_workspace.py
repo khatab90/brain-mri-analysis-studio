@@ -1,4 +1,4 @@
-"""Image Processing Workspace — 10-stage pipeline, live preview, history, education."""
+"""Image Processing workspace — operations grouped by category, before/after view, focused controls."""
 from __future__ import annotations
 
 import time
@@ -6,25 +6,60 @@ from typing import Any
 
 import numpy as np
 from PySide6.QtCore import QSize, Qt, QTimer
-from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QDialog, QGridLayout, QHBoxLayout, QHeaderView,
-                               QLabel, QListWidget, QListWidgetItem, QMessageBox, QProgressBar, QScrollArea,
-                               QSizePolicy, QSplitter, QStackedWidget, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget)
+from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QDialog, QGridLayout, QHBoxLayout,
+                               QHeaderView, QListWidget, QListWidgetItem, QMessageBox, QProgressBar, QSizePolicy,
+                               QStackedWidget, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget)
 
 from app import theme
 from app.state import AppState
-from core.education import STAGE_NOTES, explanation_for
+from core.education import explanation_for
 from core.history import HistoryEntry
 from core.op_result import OpResult
-from core.operations import OPERATIONS, STAGE_BY_ID, STAGES, Operation, coerce_params
-from ui.widgets.common import Card, KeyValueTable, Segmented, button, clear_layout, label, separator
+from core.operations import OPERATIONS, Operation, coerce_params
+from ui.widgets.common import KeyValueTable, Segmented, button, clear_layout, label, separator
 from ui.widgets.compare_slider import SliderCompare
 from ui.widgets.histogram_widget import HistogramWidget
 from ui.widgets.icons import icon
 from ui.widgets.image_viewer import ImageViewer, link_group, link_views
 from ui.widgets.param_panel import ParamPanel
+from ui.widgets.responsive import Collapsible, ElidedLabel, ResponsivePane, SidePanel, on_resize
 from workers.processing_worker import processing_pool, run_async
 
-VIEW_MODES = ["Original", "Processed", "Side by side", "Slider"]
+MORPH_OPS = ("erosion", "dilation", "opening", "closing")
+# (letter, category, [(entry id, display name)]) — "morphology" groups the four morphological operators
+CATEGORIES = [
+    ("A", "Basic Processing", [("grayscale", "Grayscale"), ("normalize", "Normalization"), ("resize", "Resize")]),
+    ("B", "Enhancement", [("hist_eq", "Histogram Equalization"), ("clahe", "CLAHE")]),
+    ("C", "Noise Reduction", [("gaussian", "Gaussian Filter"), ("median", "Median Filter"),
+                              ("bilateral", "Bilateral Filter")]),
+    ("D", "Edge Detection", [("sobel", "Sobel"), ("canny", "Canny")]),
+    ("E", "Segmentation", [("binary_threshold", "Binary Thresholding"), ("otsu", "Otsu Thresholding"),
+                           ("morphology", "Morphological Operations"),
+                           ("connected_components", "Connected Components")]),
+]
+ENTRY_NAMES = {eid: name for _, _, items in CATEGORIES for eid, name in items}
+SHORT_HELP = {
+    "grayscale": "Converts a colour image to one intensity channel (Y = 0.299R + 0.587G + 0.114B). "
+                 "Grayscale MRI is kept unchanged.",
+    "normalize": "Stretches the intensity range linearly to [a, b] so images share a common scale.",
+    "resize": "Resamples the image to a new size, e.g. 256 × 256 like the YOLO model's training size.",
+    "hist_eq": "Spreads intensities using the cumulative histogram to raise global contrast. No parameters.",
+    "clahe": "Equalizes contrast in small tiles with a clip limit, revealing local detail without boosting "
+             "noise too much.",
+    "gaussian": "Weighted-average smoothing that removes Gaussian noise; larger σ blurs more (edges too).",
+    "median": "Replaces each pixel by the neighbourhood median — best for salt-and-pepper noise, keeps edges.",
+    "bilateral": "Edge-preserving smoothing: averages only pixels that are close in position and intensity.",
+    "sobel": "First-derivative gradients: bright where intensity changes quickly (tissue boundaries).",
+    "canny": "Thin, connected edges using gradient, non-maximum suppression and two thresholds.",
+    "binary_threshold": "Pixels above T become white, the rest black. A bright region is not necessarily a tumour.",
+    "otsu": "Chooses the threshold automatically by maximizing the between-class variance.",
+    "morphology": "Shape operators for binary masks: erosion shrinks, dilation grows, opening removes specks, "
+                  "closing fills holes. Threshold the image first.",
+    "connected_components": "Labels each connected white region and measures its area and bounding box. "
+                            "These are regions, not tumour detections.",
+}
+VIEW_MODES = ["Before / After", "Slider", "Original", "Result"]
+VIEW_ICONS = {"Before / After": "compare", "Slider": "eye", "Original": "image", "Result": "layers"}
 
 
 def _run_op(op: Operation, img: np.ndarray, params: dict[str, Any]) -> tuple[OpResult, float]:
@@ -33,13 +68,17 @@ def _run_op(op: Operation, img: np.ndarray, params: dict[str, Any]) -> tuple[OpR
     return res, (time.perf_counter() - t0) * 1000
 
 
+def entry_for(op_id: str) -> str:
+    return "morphology" if op_id in MORPH_OPS else op_id
+
+
 class ProcessingPage(QWidget):
     def __init__(self, state: AppState, navigate) -> None:
         super().__init__()
         self.setObjectName("Page")
         self.state, self.navigate = state, navigate
-        self.stage_id = "acquisition"
-        self.op_id = "acquisition"
+        self.op_id = "clahe"
+        self.morph_op = "opening"
         self.op_params: dict[str, dict[str, Any]] = {k: op.defaults() for k, op in OPERATIONS.items()}
         self.preview: tuple[str, dict, OpResult, float] | None = None
         self._preview_req = 0
@@ -49,286 +88,292 @@ class ProcessingPage(QWidget):
         self._preview_timer.setInterval(180)
         self._preview_timer.timeout.connect(self._run_preview)
 
-        root = QHBoxLayout(self)
-        root.setContentsMargins(0, 0, 0, 0)
-        split = QSplitter(Qt.Orientation.Horizontal)
-        split.setHandleWidth(6)
-        root.addWidget(split)
-        split.addWidget(self._build_left())
-        split.addWidget(self._build_center())
-        split.addWidget(self._build_right())
-        split.setStretchFactor(0, 0)
-        split.setStretchFactor(1, 1)
-        split.setStretchFactor(2, 0)
-        split.setSizes([260, 860, 410])
-        split.setCollapsible(1, False)
+        root = QVBoxLayout(self)
+        root.setContentsMargins(16, 12, 16, 12)
+        root.setSpacing(10)
+        root.addLayout(self._build_topbar())
+        body = QHBoxLayout()
+        body.setSpacing(12)
+        self.op_panel = self._build_op_list()
+        body.addWidget(self.op_panel)
+        self.center = self._build_center()
+        self.controls = self._build_controls()
+        self.pane = ResponsivePane(self.center, self.controls, breakpoint=640, side_min=300, side_max=370,
+                                   ratio=0.34, stacked_height_ratio=0.48)
+        body.addWidget(self.pane, 1)
+        on_resize(self.center, lambda w: self.view_mode.adapt(max(120, w - 10)))
+        root.addLayout(body, 1)
 
         state.image_loaded.connect(self._on_image_loaded)
         state.history_changed.connect(self._refresh_history)
         state.working_changed.connect(self._on_working_changed)
-        self.select_stage("acquisition")
+        self.select_operation("clahe")
         self._on_image_loaded()
 
     # ================= layout =================
-    def _build_left(self) -> QWidget:
+    def _build_topbar(self) -> QHBoxLayout:
+        top = QHBoxLayout()
+        top.setSpacing(8)
+        title = label("Image Processing", "h2")
+        top.addWidget(title)
+        top.addStretch(1)
+        top.addWidget(label("Working image:", "key"))
+        self.history_combo = QComboBox()
+        self.history_combo.setMinimumWidth(150)
+        self.history_combo.setMaximumWidth(320)
+        self.history_combo.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        self.history_combo.setToolTip("Processing history — choose which result the next operation uses")
+        self.history_combo.activated.connect(self._history_selected)
+        top.addWidget(self.history_combo, 1)
+        self.reset_btn = button("Reset to Original", "reset", tooltip="Use the unmodified original image again")
+        self.reset_btn.clicked.connect(self._reset_original)
+        top.addWidget(self.reset_btn)
+        return top
+
+    def _build_op_list(self) -> QWidget:
         w = QWidget()
         w.setObjectName("Transparent")
-        w.setMinimumWidth(255)
-        w.setMaximumWidth(330)
+        w.setFixedWidth(226)
         lay = QVBoxLayout(w)
-        lay.setContentsMargins(14, 16, 4, 14)
-        lay.setSpacing(8)
-        lay.addWidget(label("Processing pipeline", "h3"))
-        self.stage_list = QListWidget()
-        self.stage_list.setObjectName("StageList")
-        self.stage_list.setIconSize(QSize(18, 18))
-        self.stage_list.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        for s in STAGES:
-            it = QListWidgetItem(f"{s.number:>2}   {s.name}")
-            it.setData(Qt.ItemDataRole.UserRole, s.id)
-            it.setIcon(icon(s.icon))
-            self.stage_list.addItem(it)
-        self.stage_list.setFixedHeight(10 * 38 + 6)
-        self.stage_list.currentItemChanged.connect(self._stage_clicked)
-        lay.addWidget(self.stage_list)
-        lay.addWidget(separator())
-        hrow = QHBoxLayout()
-        hrow.addWidget(label("Processing history", "h3"))
-        hrow.addStretch(1)
-        lay.addLayout(hrow)
-        self.history_list = QListWidget()
-        self.history_list.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
-        self.history_list.itemClicked.connect(self._history_clicked)
-        self.history_list.setToolTip("Click an entry to use its output as the working image")
-        lay.addWidget(self.history_list, 1)
-        self.reset_btn = button("  Reset to Original", "reset")
-        self.reset_btn.clicked.connect(self._reset_original)
-        lay.addWidget(self.reset_btn)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(6)
+        self.op_list = QListWidget()
+        self.op_list.setObjectName("OpList")
+        self.op_list.setIconSize(QSize(14, 14))
+        self.op_list.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self._entry_rows: dict[str, int] = {}
+        for letter, cat, items in CATEGORIES:
+            head = QListWidgetItem(f"{letter}.  {cat}")
+            head.setFlags(Qt.ItemFlag.NoItemFlags)
+            f = head.font()
+            f.setBold(True)
+            head.setFont(f)
+            head.setForeground(Qt.GlobalColor.white if theme.current_name().startswith("Dark") else Qt.GlobalColor.black)
+            self.op_list.addItem(head)
+            for eid, name in items:
+                it = QListWidgetItem(f"    {name}")
+                it.setData(Qt.ItemDataRole.UserRole, eid)
+                self._entry_rows[eid] = self.op_list.count()
+                self.op_list.addItem(it)
+        self.op_list.currentItemChanged.connect(self._entry_clicked)
+        lay.addWidget(self.op_list, 1)
         return w
 
     def _build_center(self) -> QWidget:
         w = QWidget()
         w.setObjectName("Transparent")
+        w.setMinimumWidth(300)
         lay = QVBoxLayout(w)
-        lay.setContentsMargins(8, 16, 8, 12)
+        lay.setContentsMargins(0, 0, 0, 0)
         lay.setSpacing(8)
         top = QHBoxLayout()
-        self.view_mode = Segmented(VIEW_MODES, self.state.settings.get("display_mode"),
-                                   icons={"Original": "image", "Processed": "layers", "Side by side": "compare",
-                                          "Slider": "eye"})
+        self.view_mode = Segmented(VIEW_MODES, "Before / After", icons=VIEW_ICONS)
         self.view_mode.changed.connect(lambda _m: self._update_views())
         top.addWidget(self.view_mode)
-        self.input_label = label("", "small")
-        self.input_label.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
-        self.input_label.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
-        top.addWidget(self.input_label, 1)
+        top.addStretch(1)
         lay.addLayout(top)
 
         self.view_stack = QStackedWidget()
-        self.single = ImageViewer("Original", placeholder="Load an image in the Image Workspace")
         sbs = QWidget()
         sbs.setObjectName("Transparent")
         sl = QHBoxLayout(sbs)
         sl.setContentsMargins(0, 0, 0, 0)
         sl.setSpacing(8)
         self.before = ImageViewer("Before")
-        self.after = ImageViewer("After", placeholder="Apply an operation to see the result")
+        self.after = ImageViewer("After", placeholder="Press Apply (or adjust a slider)\nto see the result")
         link_views(self.before.view, self.after.view)
         sl.addWidget(self.before)
         sl.addWidget(self.after)
         self.slider = SliderCompare()
-        slider_frame = QWidget()
-        slider_frame.setObjectName("Transparent")
-        sfl = QVBoxLayout(slider_frame)
-        sfl.setContentsMargins(0, 0, 0, 0)
-        sfl.addWidget(self.slider)
-        sfl.addWidget(label("Drag the divider to compare the input (left) with the result (right).", "small"))
-        self.view_stack.addWidget(self.single)
+        self.single = ImageViewer("Original", placeholder="Open an MRI image first")
         self.view_stack.addWidget(sbs)
-        self.view_stack.addWidget(slider_frame)
+        self.view_stack.addWidget(self.slider)
+        self.view_stack.addWidget(self.single)
         lay.addWidget(self.view_stack, 1)
 
-        hist_card = Card(None, margins=10, spacing=4)
-        hrow = QHBoxLayout()
-        hrow.addWidget(label("Histogram — before vs. after", "h3"))
-        hrow.addStretch(1)
-        self.hist_toggle = QCheckBox("Show")
-        self.hist_toggle.setChecked(True)
-        hrow.addWidget(self.hist_toggle)
-        hist_card.add_layout(hrow)
-        self.hist = HistogramWidget(height=1.9)
-        self.hist.setFixedHeight(175)
-        hist_card.add(self.hist)
-        self.hist_toggle.toggled.connect(self.hist.setVisible)
-        lay.addWidget(hist_card)
+        self.hist_section = Collapsible("Histogram — before vs. after", expanded=True)
+        self.hist = HistogramWidget(height=1.7)
+        self.hist.setFixedHeight(150)
+        self.hist_section.add(self.hist)
+        self.hist_section.button.clicked.connect(lambda: setattr(self, "_hist_user_set", True))
+        lay.addWidget(self.hist_section)
         return w
 
-    def _build_right(self) -> QWidget:
-        scroll = QScrollArea()
-        scroll.setWidgetResizable(True)
-        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        scroll.setMinimumWidth(390)
-        scroll.setMaximumWidth(520)
-        body = QWidget()
-        body.setObjectName("Transparent")
-        scroll.setWidget(body)
-        lay = QVBoxLayout(body)
-        lay.setContentsMargins(4, 16, 14, 14)
-        lay.setSpacing(10)
+    def _build_controls(self) -> QWidget:
+        side = SidePanel(spacing=10)
+        self.op_combo = QComboBox()        # replaces the list on narrow windows
+        for letter, cat, items in CATEGORIES:
+            for eid, name in items:
+                self.op_combo.addItem(f"{letter}. {name}", eid)
+        self.op_combo.activated.connect(lambda i: self.select_entry(self.op_combo.itemData(i)))
+        self.op_combo.hide()
+        side.add(self.op_combo)
 
-        self.stage_title = label("", "h2")
-        lay.addWidget(self.stage_title)
-        self.op_selector_holder = QVBoxLayout()
-        lay.addLayout(self.op_selector_holder)
-        self.op_selector: Segmented | None = None
-        self.op_short = label("", "muted", wrap=True)
-        lay.addWidget(self.op_short)
+        self.op_title = label("", "h2", wrap=True)
+        side.add(self.op_title)
+        self.op_help = label("", "muted", wrap=True)
+        side.add(self.op_help)
+        self.morph_row = QWidget()
+        self.morph_row.setObjectName("Transparent")
+        mr = QHBoxLayout(self.morph_row)
+        mr.setContentsMargins(0, 0, 0, 0)
+        mr.addWidget(label("Operator", "key"))
+        self.morph_selector = QComboBox()
+        self.morph_selector.addItems(["Erosion", "Dilation", "Opening", "Closing"])
+        self.morph_selector.setCurrentText("Opening")
+        self.morph_selector.currentTextChanged.connect(lambda n: self.select_operation(n.lower()))
+        mr.addWidget(self.morph_selector, 1)
+        side.add(self.morph_row)
 
-        self.param_card = Card("Parameters", icon_name="process")
         self.params = ParamPanel()
         self.params.changed.connect(self._params_changed)
-        self.param_card.add(self.params)
+        side.add(self.params)
+        self.compare_btn = button("  Compare all three filters", "grid", tooltip="Gaussian vs. median vs. bilateral")
+        self.compare_btn.clicked.connect(self.compare_filters)
+        side.add(self.compare_btn)
+        side.add(separator())
+
+        # pinned action bar (always visible below the scrolling controls)
+        self.action_bar = QWidget()
+        self.action_bar.setObjectName("Transparent")
+        ab = QVBoxLayout(self.action_bar)
+        ab.setContentsMargins(0, 8, 6, 0)
+        ab.setSpacing(6)
         self.live_cb = QCheckBox("Live preview while adjusting")
         self.live_cb.setChecked(bool(self.state.settings.get("live_preview")))
         self.live_cb.toggled.connect(lambda v: self.state.settings.set("live_preview", v))
-        self.param_card.add(self.live_cb)
+        ab.addWidget(self.live_cb)
         brow = QHBoxLayout()
-        self.apply_btn = button("  Apply", "play", "primary", "Run on the working image and record in history")
+        brow.setSpacing(8)
+        self.apply_btn = button("  Apply", "play", "primary", "Run on the working image and add it to the history")
+        self.apply_btn.setMinimumHeight(36)
         self.apply_btn.clicked.connect(self.apply)
-        self.reset_params_btn = button("  Reset parameters", "reset")
+        self.reset_params_btn = button("  Reset", "reset", tooltip="Restore the default parameters")
         self.reset_params_btn.clicked.connect(self.params.reset)
-        brow.addWidget(self.apply_btn, 1)
-        brow.addWidget(self.reset_params_btn)
-        self.param_card.add_layout(brow)
+        brow.addWidget(self.apply_btn, 2)
+        brow.addWidget(self.reset_params_btn, 1)
+        ab.addLayout(brow)
         self.busy = QProgressBar()
         self.busy.setRange(0, 0)
         self.busy.setFixedHeight(6)
         self.busy.hide()
-        self.param_card.add(self.busy)
-        self.extra_holder = QVBoxLayout()
-        self.param_card.add_layout(self.extra_holder)
-        lay.addWidget(self.param_card)
+        ab.addWidget(self.busy)
+        self.status = label("", "hint", wrap=True)
+        ab.addWidget(self.status)
 
-        self.stage_note = label("", "small", wrap=True)
-        lay.addWidget(self.stage_note)
-
-        self.result_card = Card("Result information", icon_name="info")
+        self.result_section = Collapsible("Result details", expanded=True)
         self.result_state = label("", "badge-info")
         srow = QHBoxLayout()
         srow.addWidget(self.result_state)
         srow.addStretch(1)
-        self.result_card.add_layout(srow)
-        self.result_table = KeyValueTable(key_width=150)
-        self.result_card.add(self.result_table)
-        self.result_notes = label("", "small", wrap=True)
-        self.result_card.add(self.result_notes)
-        self.comp_table = QTableWidget(0, 6)
-        self.comp_table.setHorizontalHeaderLabels(["#", "Area (px)", "x", "y", "w × h", "Centroid"])
+        self.result_section.add_layout(srow)
+        self.result_table = KeyValueTable(key_width=110)
+        self.result_section.add(self.result_table)
+        self.result_notes = label("", "hint", wrap=True)
+        self.result_section.add(self.result_notes)
+        self.comp_table = QTableWidget(0, 4)
+        self.comp_table.setHorizontalHeaderLabels(["#", "Area (px)", "Box x, y, w × h", "Centroid"])
         self.comp_table.verticalHeader().hide()
         self.comp_table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
-        self.comp_table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
-        self.comp_table.setMinimumHeight(180)
-        self.comp_table.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Expanding)
         self.comp_table.horizontalHeader().setMinimumSectionSize(24)
-        self.comp_table.hide()
-        self.result_card.add(self.comp_table)
-        lay.addWidget(self.result_card)
+        self.comp_table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        self.comp_table.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        self.comp_table.setMinimumHeight(150)
+        self.result_section.add(self.comp_table)
+        side.add(self.result_section)
 
-        self.learn_card = Card("Learn — how it works", icon_name="learn")
-        self.learn_toggle = QCheckBox("Educational mode")
-        self.learn_toggle.setChecked(bool(self.state.settings.get("show_education")))
-        self.learn_card.header.addWidget(self.learn_toggle)
+        self.learn_section = Collapsible("Learn more — theory and formula", expanded=False)
         self.learn_body = QWidget()
         self.learn_body.setObjectName("Transparent")
         self.learn_layout = QVBoxLayout(self.learn_body)
         self.learn_layout.setContentsMargins(0, 0, 0, 0)
-        self.learn_layout.setSpacing(6)
-        self.learn_card.add(self.learn_body)
-        self.learn_toggle.toggled.connect(self._toggle_learn)
-        self.learn_body.setVisible(self.learn_toggle.isChecked())
-        lay.addWidget(self.learn_card)
-        lay.addStretch(1)
-        return scroll
+        self.learn_layout.setSpacing(5)
+        self.learn_section.add(self.learn_body)
+        side.add(self.learn_section)
+        side.finish()
+        holder = QWidget()
+        holder.setObjectName("Transparent")
+        hl = QVBoxLayout(holder)
+        hl.setContentsMargins(0, 0, 0, 0)
+        hl.setSpacing(0)
+        hl.addWidget(side, 100)          # takes the space first (capped at its content height)
+        hl.addWidget(self.action_bar)
+        hl.addStretch(1)
+        self.controls_scroll = side
+        self.result_section.toggled.connect(lambda _on: QTimer.singleShot(0, side.fit_content))
+        self.learn_section.toggled.connect(lambda _on: QTimer.singleShot(0, side.fit_content))
+        return holder
 
-    # ================= stage / operation selection =================
-    def _stage_clicked(self, cur: QListWidgetItem, _prev) -> None:
+    # ================= responsive behaviour =================
+    def resizeEvent(self, event) -> None:  # noqa: N802
+        super().resizeEvent(event)
+        narrow = self.width() < 980
+        self.op_panel.setVisible(not narrow)
+        self.op_combo.setVisible(narrow)
+        # the histogram is collapsed automatically on short windows (user can re-open it)
+        if not getattr(self, "_hist_user_set", False):
+            self.hist_section.set_expanded(self.height() >= 600)
+
+    # ================= operation selection =================
+    def _entry_clicked(self, cur: QListWidgetItem, _prev) -> None:
         if cur is None:
             return
-        sid = cur.data(Qt.ItemDataRole.UserRole)
-        stage = STAGE_BY_ID[sid]
-        if stage.page:
-            self.navigate(stage.page)
-            QTimer.singleShot(0, lambda: self._select_list_row(self.stage_id))
-            return
-        self.select_stage(sid)
+        eid = cur.data(Qt.ItemDataRole.UserRole)
+        if eid:
+            self.select_entry(eid)
 
-    def _select_list_row(self, sid: str) -> None:
-        for i in range(self.stage_list.count()):
-            if self.stage_list.item(i).data(Qt.ItemDataRole.UserRole) == sid:
-                self.stage_list.blockSignals(True)
-                self.stage_list.setCurrentRow(i)
-                self.stage_list.blockSignals(False)
+    def select_entry(self, eid: str) -> None:
+        self.select_operation(self.morph_op if eid == "morphology" else eid)
 
-    def select_stage(self, sid: str) -> None:
-        stage = STAGE_BY_ID[sid]
-        self.stage_id = sid
-        self._select_list_row(sid)
-        self.stage_title.setText(f"Stage {stage.number} · {stage.name}")
-        if self.op_selector is not None:
-            self.op_selector.hide()
-            self.op_selector.setParent(None)
-            self.op_selector.deleteLater()
-            self.op_selector = None
-        self._selector_ops: dict[str, str] = {}
-        ops = list(stage.operations)
-        if len(ops) > 1:
-            self.op_selector = Segmented([OPERATIONS[o].name.replace(" Edge Detection", "").replace(" Operator", "")
-                                          .replace(" Filter", "").replace(" Threshold", "") for o in ops])
-            names = dict(zip(self.op_selector.buttons.keys(), ops))
-            self._selector_ops = {v: k for k, v in names.items()}
-            self.op_selector.changed.connect(lambda n: self.select_operation(names[n]))
-            self.op_selector_holder.addWidget(self.op_selector)
-        self.stage_note.setText(STAGE_NOTES.get(sid, ""))
-        self.stage_note.setVisible(sid in STAGE_NOTES)
-        # stage-specific extras
-        clear_layout(self.extra_holder)
-        if sid == "noise":
-            b = button("  Compare all three filters", "grid")
-            b.clicked.connect(self.compare_filters)
-            self.extra_holder.addWidget(b)
-        self.select_operation(ops[0])
+    def select_stage(self, stage_id: str) -> None:
+        """Compatibility helper: select the first operation of a core pipeline stage."""
+        first = next((op.id for op in OPERATIONS.values() if op.stage == stage_id), None)
+        if first:
+            self.select_operation(first)
 
     def select_operation(self, op_id: str) -> None:
+        if op_id not in OPERATIONS or op_id == "acquisition":
+            return
         if self.op_id in OPERATIONS and self.params.params:
             self.op_params[self.op_id] = self.params.values()
         self.op_id = op_id
+        if op_id in MORPH_OPS:
+            self.morph_op = op_id
+            self.morph_selector.blockSignals(True)
+            self.morph_selector.setCurrentText(op_id.capitalize())
+            self.morph_selector.blockSignals(False)
+        eid = entry_for(op_id)
+        row = self._entry_rows.get(eid)
+        if row is not None:
+            self.op_list.blockSignals(True)
+            self.op_list.setCurrentRow(row)
+            self.op_list.blockSignals(False)
+        idx = self.op_combo.findData(eid)
+        if idx >= 0:
+            self.op_combo.setCurrentIndex(idx)
         op = OPERATIONS[op_id]
-        if self.op_selector is not None and op_id in getattr(self, "_selector_ops", {}):
-            self.op_selector.set_current(self._selector_ops[op_id], emit=False)
-        self.op_short.setText(op.short)
+        self.op_title.setText(ENTRY_NAMES.get(eid, op.name))
+        self.op_help.setText(SHORT_HELP.get(eid, op.short))
+        self.morph_row.setVisible(op_id in MORPH_OPS)
+        self.compare_btn.setVisible(op.stage == "noise")
         self.params.set_params(op.params)
         self.params.set_values(self.op_params.get(op_id, op.defaults()))
         self.reset_params_btn.setEnabled(bool(op.params))
-        self.apply_btn.setText("  Apply" if op_id != "acquisition" else "  Record original in pipeline")
+        self.live_cb.setVisible(bool(op.params))
         self.comp_table.setVisible(op_id == "connected_components")
         self.preview = None
         self._fill_education(op_id)
         self._update_views()
-        if self.live_cb.isChecked() and self.state.has_image and op.params:
+        QTimer.singleShot(0, self.controls_scroll.fit_content)
+        if self.live_cb.isChecked() and self.state.has_image:
             self._preview_timer.start()
 
     # ================= education =================
-    def _toggle_learn(self, on: bool) -> None:
-        self.learn_body.setVisible(on)
-        self.state.settings.set("show_education", on)
-
     def _fill_education(self, op_id: str) -> None:
         clear_layout(self.learn_layout)
         e = explanation_for(op_id)
         if e is None:
-            self.learn_layout.addWidget(label("No explanation available.", "muted"))
             return
-        self.learn_layout.addWidget(label(e.name, "accent"))
 
         def section(title: str, text: str, role: str = "muted") -> None:
             self.learn_layout.addWidget(label(title, "h3"))
@@ -338,15 +383,11 @@ class ProcessingPage(QWidget):
         section("Mathematical concept", e.formula, "formula")
         section("Why it is used", e.why)
         section("How it affects the image", e.effect)
-        self.learn_layout.addWidget(label("Parameters and their effects", "h3"))
-        params_text = "\n".join(f"• {k}: {v}" for k, v in e.parameters)
-        self.learn_layout.addWidget(label(params_text, "muted", wrap=True, selectable=True))
+        section("Parameters", "\n".join(f"• {k}: {v}" for k, v in e.parameters))
         section("Expected output", e.expected)
 
     # ================= processing =================
     def _input_image(self) -> np.ndarray | None:
-        if self.op_id == "acquisition":
-            return self.state.original
         return self.state.working_image()
 
     def _params_changed(self, values: dict) -> None:
@@ -373,8 +414,7 @@ class ProcessingPage(QWidget):
         def failed(msg, _tb):
             if req == self._preview_req:
                 self.preview = None
-                self.result_state.setText("Preview failed")
-                self.result_notes.setText(msg)
+                self.status.setText(f"Preview failed: {msg}")
 
         run_async(_run_op, op, img, params, on_done=done, on_error=failed, pool=processing_pool())
 
@@ -383,11 +423,11 @@ class ProcessingPage(QWidget):
             return
         img = self._input_image()
         if img is None:
-            QMessageBox.information(self, "No image", "Load an MRI image first (Image Workspace or Dashboard).")
+            self.status.setText("Open an MRI image first (Dashboard or Image Workspace).")
             return
         op = OPERATIONS[self.op_id]
         params = coerce_params(op, self.params.values())
-        input_ref = -1 if self.op_id == "acquisition" else self.state.history.current
+        input_ref = self.state.history.current
         self._set_busy(True)
         self._preview_req += 1  # invalidate pending previews
 
@@ -398,12 +438,15 @@ class ProcessingPage(QWidget):
                                  info=dict(res.info), notes=list(res.notes), extra=dict(res.extra))
             self.preview = None
             self.state.add_history(entry)
+            self.status.setText(f"{op.name} applied in {exec_ms:.1f} ms — it is now the working image. "
+                                "Next: another operation, or YOLO Segmentation.")
             self.state.status_message.emit(f"{op.name} applied in {exec_ms:.1f} ms", 5000)
 
         def failed(msg, tb):
             self._set_busy(False)
             entry = HistoryEntry(0, op.id, op.name, op.stage, params, input_ref, None, 0.0, "error", msg)
             self.state.add_history(entry)
+            self.status.setText(f"{op.name} failed: {msg}")
             QMessageBox.warning(self, f"{op.name} failed", msg)
 
         run_async(_run_op, op, img, params, on_done=done, on_error=failed, pool=processing_pool())
@@ -414,12 +457,12 @@ class ProcessingPage(QWidget):
         self.apply_btn.setEnabled(not busy and self.state.has_image)
 
     # ================= history =================
-    def _history_clicked(self, item: QListWidgetItem) -> None:
-        idx = item.data(Qt.ItemDataRole.UserRole)
-        if idx is None:
+    def _history_selected(self, index: int) -> None:
+        ref = self.history_combo.itemData(index)
+        if ref is None:
             return
         self.preview = None
-        self.state.select_history(int(idx))
+        self.state.select_history(int(ref))
 
     def _reset_original(self) -> None:
         self.preview = None
@@ -427,43 +470,33 @@ class ProcessingPage(QWidget):
 
     def _refresh_history(self) -> None:
         h = self.state.history
-        self.history_list.clear()
-        orig = QListWidgetItem("◆  Original image")
-        orig.setData(Qt.ItemDataRole.UserRole, -1)
-        self.history_list.addItem(orig)
-        t = theme.tokens()
+        self.history_combo.blockSignals(True)
+        self.history_combo.clear()
+        self.history_combo.addItem("Original image", -1)
         for e in h.entries:
-            mark = "✓" if e.status == "success" else "✕"
-            it = QListWidgetItem(f"{mark}  #{e.index + 1}  {e.op_name}   ·  {e.exec_ms:.1f} ms")
-            it.setToolTip(f"{e.op_name}\nParameters: {e.params_text()}\nInput: "
-                          f"{'original' if e.input_ref < 0 else '#' + str(e.input_ref + 1)}\n"
-                          f"Time: {e.timestamp:%H:%M:%S}\nStatus: {e.status}"
-                          + (f"\n{e.message}" if e.message else ""))
             if e.status == "success":
-                it.setData(Qt.ItemDataRole.UserRole, e.index)
+                self.history_combo.addItem(f"#{e.index + 1}  {e.op_name}  ({e.exec_ms:.1f} ms)", e.index)
             else:
-                it.setData(Qt.ItemDataRole.UserRole, None)
-                it.setForeground(Qt.GlobalColor.red)
-            self.history_list.addItem(it)
-        row = h.current + 1
-        self.history_list.setCurrentRow(row)
-        # stage completion marks
-        done = h.completed_stages()
-        if self.state.segmentation is not None:
-            done.add("yolo")
-        for i in range(self.stage_list.count()):
-            item = self.stage_list.item(i)
-            sid = item.data(Qt.ItemDataRole.UserRole)
-            st = STAGE_BY_ID[sid]
-            item.setText(f"{st.number:>2}   {st.name}" + ("   ✓" if sid in done else ""))
-            item.setIcon(icon("check", t["success"]) if sid in done else icon(st.icon))
+                self.history_combo.addItem(f"#{e.index + 1}  {e.op_name} — failed", None)
+                self.history_combo.model().item(self.history_combo.count() - 1).setEnabled(False)
+        self.history_combo.setCurrentIndex(max(0, self.history_combo.findData(h.current)))
+        self.history_combo.blockSignals(False)
+        self.history_combo.setEnabled(self.state.has_image)
         self.reset_btn.setEnabled(self.state.has_image and h.current != -1)
+        # completion marks on the operation list
+        done_ops = {e.op_id for e in h.successful()}
+        done_entries = {entry_for(o) for o in done_ops}
+        t = theme.tokens()
+        for eid, row in self._entry_rows.items():
+            it = self.op_list.item(row)
+            it.setIcon(icon("check", t["success"]) if eid in done_entries else icon("chevron_right"))
 
     # ================= view updates =================
     def _on_image_loaded(self) -> None:
         self.preview = None
-        has = self.state.has_image
-        self.apply_btn.setEnabled(has)
+        self.apply_btn.setEnabled(self.state.has_image)
+        self.apply_btn.setToolTip("" if self.state.has_image else "Open an MRI image first")
+        self.status.setText("" if self.state.has_image else "Open an MRI image to start (Dashboard → Open MRI Image).")
         self._refresh_history()
         self._update_views(reset_view=True)
 
@@ -479,76 +512,79 @@ class ProcessingPage(QWidget):
             return None, None, "Before", "After", None, ""
         if self.preview is not None and self.preview[0] == self.op_id:
             _, _, res, ms = self.preview
-            return (self._input_image(), res.image, f"Input: {s.working_label() if self.op_id != 'acquisition' else 'Original'}",
-                    f"Preview: {OPERATIONS[self.op_id].name}", res, f"Preview · {ms:.1f} ms · not applied")
+            return (self._input_image(), res.image, f"Before: {s.working_label()}",
+                    f"Preview: {OPERATIONS[self.op_id].name}", res, f"Preview · {ms:.1f} ms · not applied yet")
         e = s.history.current_entry()
         if e is not None:
             before = s.original if e.input_ref < 0 else s.history.entries[e.input_ref].output
             blabel = "Original" if e.input_ref < 0 else s.history.entries[e.input_ref].label
             res = OpResult(e.output, e.info, e.notes, e.extra)
-            return before, e.output, f"Input: {blabel}", f"Result: {e.label}", res, f"Applied · {e.exec_ms:.1f} ms"
-        return s.original, None, "Original", "After", None, ""
+            return before, e.output, f"Before: {blabel}", f"After: {e.label}", res, f"Applied · {e.exec_ms:.1f} ms"
+        return s.original, None, "Before: Original", "After", None, ""
 
     def _update_views(self, reset_view: bool = False) -> None:
         s = self.state
         before, after, bl, al, res, status = self._pair()
         mode = self.view_mode.current()
-        self.input_label.setText(f"Working image: {s.working_label()}" if s.has_image else "")
         keep = not reset_view
-        if mode in ("Original", "Processed"):
+        if mode == "Before / After":
             self.view_stack.setCurrentIndex(0)
-            if mode == "Original":
-                self.single.set_title("Original (read-only)")
-                self.single.set_image(s.original, keep_view=keep)
-            else:
-                self.single.set_title(al if after is not None else "Processed")
-                self.single.view.set_placeholder("Apply an operation (or enable live preview) to see the result"
-                                                 if s.has_image else "Load an image in the Image Workspace")
-                self.single.set_image(after, keep_view=keep)
-        elif mode == "Side by side":
-            self.view_stack.setCurrentIndex(1)
             self.before.set_title(bl)
             self.after.set_title(al)
             self.before.set_image(before, keep_view=keep)
             self.after.set_image(after, keep_view=keep)
+        elif mode == "Slider":
+            self.view_stack.setCurrentIndex(1)
+            self.slider.set_images(before, after if after is not None else before, bl.replace("Before: ", ""),
+                                   al.replace("After: ", "").replace("Preview: ", "Preview "))
         else:
             self.view_stack.setCurrentIndex(2)
-            self.slider.set_images(before, after if after is not None else before, bl.replace("Input: ", ""),
-                                   al.replace("Result: ", "").replace("Preview: ", "Preview "))
-        # histogram
+            if mode == "Original":
+                self.single.set_title("Original (read-only)")
+                self.single.set_image(s.original, keep_view=keep)
+            else:
+                self.single.set_title(al if after is not None else "Result")
+                self.single.view.set_placeholder("Press Apply (or adjust a slider) to see the result"
+                                                 if s.has_image else "Open an MRI image first")
+                self.single.set_image(after, keep_view=keep)
         thr = res.extra.get("threshold") if res is not None else None
         if before is None:
-            self.hist.show_message("Load an image to see its histogram")
+            self.hist.show_message("Open an image to see its histogram")
         else:
             self.hist.set_images(before, after, "Before", "After", thr)
-        # result card
         if res is None:
             self.result_state.setText("No result yet")
-            self.result_table.set_data({"Status": "Adjust parameters and press Apply." if s.has_image
+            self.result_table.set_data({"Status": "Adjust the parameters and press Apply." if s.has_image
                                         else "No image loaded."})
             self.result_notes.setText("")
             self.comp_table.setRowCount(0)
+            return
+        QTimer.singleShot(0, self.controls_scroll.fit_content)
+        self.result_state.setText(status)
+        out = res.image
+        data = {"Output size": f"{out.shape[1]} × {out.shape[0]} px",
+                "Channels": 1 if out.ndim == 2 else out.shape[2]}
+        data.update(res.info)
+        self.result_table.set_data(data)
+        self.result_notes.setText("\n".join(f"• {n}" for n in res.notes))
+        comps = res.extra.get("components")
+        if comps is not None and self.op_id == "connected_components":
+            self.comp_table.setRowCount(len(comps))
+            for r, c in enumerate(comps):
+                vals = [c["display_id"], c["area"], f"{c['x']}, {c['y']}, {c['w']} × {c['h']}",
+                        f"({c['cx']:.0f}, {c['cy']:.0f})"]
+                for col, v in enumerate(vals):
+                    self.comp_table.setItem(r, col, QTableWidgetItem(str(v)))
         else:
-            self.result_state.setText(status)
-            out = res.image
-            data = {"Output size": f"{out.shape[1]} × {out.shape[0]} px",
-                    "Output channels": 1 if out.ndim == 2 else out.shape[2]}
-            data.update({k: v for k, v in res.info.items()})
-            self.result_table.set_data(data)
-            self.result_notes.setText("\n".join(f"• {n}" for n in res.notes))
-            comps = res.extra.get("components")
-            if comps is not None and self.op_id == "connected_components":
-                self.comp_table.setRowCount(len(comps))
-                for r, c in enumerate(comps):
-                    vals = [c["display_id"], c["area"], c["x"], c["y"], f"{c['w']} × {c['h']}",
-                            f"({c['cx']:.1f}, {c['cy']:.1f})"]
-                    for col, v in enumerate(vals):
-                        self.comp_table.setItem(r, col, QTableWidgetItem(str(v)))
-            else:
-                self.comp_table.setRowCount(0)
+            self.comp_table.setRowCount(0)
 
     def refresh_theme(self) -> None:
         self.hist.refresh_theme()
+        dark = theme.current_name().startswith("Dark")
+        for i in range(self.op_list.count()):
+            it = self.op_list.item(i)
+            if not it.data(Qt.ItemDataRole.UserRole):
+                it.setForeground(Qt.GlobalColor.white if dark else Qt.GlobalColor.black)
         self._refresh_history()
         self._update_views()
 
@@ -560,7 +596,7 @@ class ProcessingPage(QWidget):
     def compare_filters(self) -> None:
         img = self._input_image()
         if img is None:
-            QMessageBox.information(self, "No image", "Load an MRI image first.")
+            self.status.setText("Open an MRI image first.")
             return
         self.op_params[self.op_id] = self.params.values()
         ops = [OPERATIONS[k] for k in ("gaussian", "median", "bilateral")]
@@ -573,8 +609,7 @@ class ProcessingPage(QWidget):
 
         def done(results, _ms):
             self._set_busy(False)
-            dlg = FilterCompareDialog(self, img, results)
-            dlg.exec()
+            FilterCompareDialog(self, img, results).exec()
 
         def failed(msg, _tb):
             self._set_busy(False)
@@ -587,12 +622,13 @@ class FilterCompareDialog(QDialog):
     def __init__(self, parent, img: np.ndarray, results) -> None:
         super().__init__(parent)
         self.setWindowTitle("Noise reduction — filter comparison")
-        self.resize(1200, 820)
+        scr = parent.screen().availableGeometry() if parent.screen() else None
+        self.resize(min(1200, scr.width() - 80) if scr else 1100, min(820, scr.height() - 80) if scr else 760)
         lay = QVBoxLayout(self)
-        lay.setContentsMargins(16, 16, 16, 16)
-        lay.addWidget(label("Gaussian vs. median vs. bilateral (current parameters, same input)", "h2"))
+        lay.setContentsMargins(14, 14, 14, 14)
+        lay.addWidget(label("Gaussian vs. median vs. bilateral (current parameters, same input)", "h2", wrap=True))
         grid = QGridLayout()
-        grid.setSpacing(10)
+        grid.setSpacing(8)
         views = []
         v0 = ImageViewer("Input")
         v0.set_image(img)
@@ -605,9 +641,9 @@ class FilterCompareDialog(QDialog):
             views.append(v)
         link_group([v.view for v in views])
         lay.addLayout(grid, 1)
-        lay.addWidget(label("Zoom and pan are synchronised. Watch edges (bilateral, median keep them) and "
-                            "flat tissue (Gaussian smooths everything equally). Nothing here is added to "
-                            "history — select a filter and press Apply to record it.", "muted", wrap=True))
+        lay.addWidget(label("Zoom and pan are linked. Bilateral and median keep edges; Gaussian smooths everything "
+                            "equally. Nothing here is added to the history — choose a filter and press Apply.",
+                            "hint", wrap=True))
         close = button("Close")
         close.clicked.connect(self.accept)
         lay.addWidget(close, 0, Qt.AlignmentFlag.AlignRight)

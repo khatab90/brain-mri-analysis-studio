@@ -88,8 +88,10 @@ def test_live_preview_is_not_recorded(gui):
 
 def test_comparison_and_results_pages(gui):
     win, state, _ = gui
-    win.navigate("comparison", animate=False)
-    comp = win.pages["comparison"]
+    win.navigate("comparison", animate=False)          # redirected to Results & Evaluation → Compare tab
+    assert win.stack.currentWidget() is win.pages["results"]
+    assert win.pages["results"].tabs.currentIndex() == 1
+    comp = win.pages["results"].compare
     labels = [l for l, _, _ in comp.items]
     assert labels[0] == "Original MRI" and any("Thresholded" in l for l in labels)
     assert not any(k == "ai" for _, k, _ in comp.items)      # no fake AI results
@@ -98,6 +100,7 @@ def test_comparison_and_results_pages(gui):
     win.navigate("results", animate=False)
     res = win.pages["results"]
     assert res.eval_btn.isEnabled() is False                  # no ground truth → no metrics
+    assert "ground-truth mask" in res.eval_btn.toolTip()      # the disabled action explains why
     assert state.evaluation is None
 
 
@@ -173,3 +176,69 @@ def test_yolo_page_end_to_end_with_test_weights(gui):
     assert wait_until(lambda: state.segmentations_run == 2, 60)
     win.navigate("results", animate=False)
     assert any(k == "ai" for _, k, _ in state.stage_results())
+
+
+def test_six_sections_and_categories(gui):
+    win, state, _ = gui
+    assert list(win.pages) == ["dashboard", "image", "processing", "yolo", "results", "settings"]
+    from ui.processing_workspace import CATEGORIES
+    assert [c[1] for c in CATEGORIES] == ["Basic Processing", "Enhancement", "Noise Reduction", "Edge Detection",
+                                          "Segmentation"]
+    proc = win.pages["processing"]
+    # selecting an operation shows only its own parameters
+    proc.select_operation("gaussian")
+    assert set(proc.params.controls) == {"kernel_size", "sigma"}
+    proc.select_operation("clahe")
+    assert set(proc.params.controls) == {"clip_limit", "tile_grid"}
+    proc.select_entry("morphology")
+    assert proc.op_id in ("erosion", "dilation", "opening", "closing") and proc.morph_row.isVisibleTo(proc)
+
+
+def test_responsive_behaviour(gui):
+    win, state, _ = gui
+    from tests.layout_audit import logical_size
+    win.showNormal()
+    win.resize(*logical_size(1920, 1080, 1.0))
+    win.navigate("results", animate=False)
+    wait(200)
+    assert not win.nav.is_compact()
+    assert win.pages["results"].grid.columns() == 4
+    win.resize(*logical_size(1280, 720, 1.25))        # 1024 × 497 logical
+    wait(200)
+    assert win.nav.is_compact()
+    win.navigate("results", animate=False)
+    win.pages["results"].show_tab("summary")
+    win.resize(800, 480)
+    wait(200)
+    assert win.pages["results"].grid.columns() <= 3     # fewer columns on narrow windows
+    win.resize(*logical_size(1280, 720, 1.25))
+    wait(200)
+    win.navigate("processing", animate=False)
+    wait(200)
+    proc = win.pages["processing"]
+    assert proc.op_combo.isVisibleTo(proc) and not proc.op_panel.isVisibleTo(proc)
+    assert proc.apply_btn.isVisibleTo(proc)
+    win.navigate("image", animate=False)
+    win.resize(800, 480)                               # minimum window: side panel moves below the image
+    wait(200)
+    assert win.pages["image"].pane.is_stacked()
+    win.resize(1500, 920)
+    wait(100)
+
+
+def test_layout_audit_zero_issues(gui):
+    """No clipped text, cut-off widgets or horizontal scrolling on any page at the smallest and
+    largest supported logical sizes."""
+    win, state, tmp = gui
+    from tests.layout_audit import audit_page, logical_size
+    win.pages["results"].show_tab("compare")             # audit the Compare tab too
+    for (w, h, sc) in ((1280, 720, 1.25), (1366, 768, 1.0), (1920, 1080, 1.5), (1920, 1080, 1.0), (0, 0, 0)):
+        win.resize(*(logical_size(w, h, sc) if w else (800, 480)))   # (0,0,0) = minimum window size
+        wait(150)
+        for key in win.pages:
+            win.navigate(key, animate=False)
+            wait(150)
+            issues = audit_page(win.pages[key], win)
+            assert not issues, f"{w}x{h}@{int(sc * 100)} {key}: {issues[:3]}"
+    win.resize(1500, 920)
+    wait(100)

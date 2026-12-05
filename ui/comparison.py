@@ -5,7 +5,7 @@ from pathlib import Path
 
 import numpy as np
 from PySide6.QtCore import Qt
-from PySide6.QtWidgets import (QComboBox, QFileDialog, QGridLayout, QHBoxLayout, QListWidget, QListWidgetItem,
+from PySide6.QtWidgets import (QFrame, QScrollArea, QSizePolicy, QComboBox, QFileDialog, QGridLayout, QHBoxLayout, QListWidget, QListWidgetItem,
                                QMessageBox, QStackedWidget, QVBoxLayout, QWidget)
 
 from app.state import AppState
@@ -30,18 +30,14 @@ class ComparisonPage(QWidget):
         lay.setContentsMargins(20, 16, 20, 16)
         lay.setSpacing(10)
         head = QHBoxLayout()
-        tl = QVBoxLayout()
-        tl.setSpacing(2)
-        tl.addWidget(label("Comparison", "h2"))
-        tl.addWidget(label("Compare the original, traditional DIP results and the YOLO prediction. "
-                           "Labels state whether a result comes from conventional processing or from the AI "
-                           "model — a thresholded image is not a segmentation by the model.", "muted", wrap=True))
-        head.addLayout(tl, 1)
+        self.mode_hint = label("Each result is labelled Original, Traditional DIP or AI prediction — a thresholded "
+                               "image is not a segmentation by the model.", "hint", wrap=True)
+        head.addWidget(self.mode_hint, 1)
         self.mode = Segmented(["Side by side", "Slider", "Multi-stage grid"],
                               icons={"Side by side": "compare", "Slider": "eye", "Multi-stage grid": "grid"})
         self.mode.changed.connect(self._mode_changed)
         head.addWidget(self.mode, 0, Qt.AlignmentFlag.AlignBottom)
-        self.export_btn = button("  Save comparison image", "save")
+        self.export_btn = button("  Save image", "save", tooltip="Save the current comparison as one PNG")
         self.export_btn.clicked.connect(self.export)
         head.addWidget(self.export_btn, 0, Qt.AlignmentFlag.AlignBottom)
         lay.addLayout(head)
@@ -50,14 +46,16 @@ class ComparisonPage(QWidget):
         self.selectors.setObjectName("Transparent")
         srow = QHBoxLayout(self.selectors)
         srow.setContentsMargins(0, 0, 0, 0)
-        srow.addWidget(label("Left / A:", "key"))
+        srow.addWidget(label("A:", "key"))
         self.combo_a = QComboBox()
-        self.combo_a.setMinimumWidth(320)
+        self.combo_a.setMinimumWidth(120)
+        self.combo_a.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
         srow.addWidget(self.combo_a, 1)
-        srow.addSpacing(12)
-        srow.addWidget(label("Right / B:", "key"))
+        srow.addSpacing(10)
+        srow.addWidget(label("B:", "key"))
         self.combo_b = QComboBox()
-        self.combo_b.setMinimumWidth(320)
+        self.combo_b.setMinimumWidth(120)
+        self.combo_b.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
         srow.addWidget(self.combo_b, 1)
         self.combo_a.currentIndexChanged.connect(self._update_pair)
         self.combo_b.currentIndexChanged.connect(self._update_pair)
@@ -86,18 +84,25 @@ class ComparisonPage(QWidget):
         gl.setContentsMargins(0, 0, 0, 0)
         gl.setSpacing(10)
         pick = Card("Results to show", icon_name="layers")
-        pick.setFixedWidth(300)
+        pick.setFixedWidth(250)
         self.pick_list = QListWidget()
+        self.pick_list.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.pick_list.setTextElideMode(Qt.TextElideMode.ElideMiddle)
         self.pick_list.itemChanged.connect(self._pick_changed)
         pick.add(self.pick_list, 1)
         pick.add(label("Tick results to include. Grid views are linked for zoom and pan.", "small", wrap=True))
         gl.addWidget(pick)
+        self.grid_scroll = QScrollArea()
+        self.grid_scroll.setWidgetResizable(True)
+        self.grid_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.grid_scroll.setFrameShape(QFrame.Shape.NoFrame)
         self.grid_holder = QWidget()
         self.grid_holder.setObjectName("Transparent")
         self.grid = QGridLayout(self.grid_holder)
-        self.grid.setContentsMargins(0, 0, 0, 0)
+        self.grid.setContentsMargins(0, 0, 4, 0)
         self.grid.setSpacing(8)
-        gl.addWidget(self.grid_holder, 1)
+        self.grid_scroll.setWidget(self.grid_holder)
+        gl.addWidget(self.grid_scroll, 1)
         self.stack.addWidget(gw)
         lay.addWidget(self.stack, 1)
 
@@ -115,6 +120,10 @@ class ComparisonPage(QWidget):
         else:
             self._unticked.add(item.text())
         self._rebuild_grid()
+
+    def resizeEvent(self, event) -> None:  # noqa: N802
+        super().resizeEvent(event)
+        self.mode.adapt(max(150, self.width() - 420))
 
     def _mode_changed(self, mode: str) -> None:
         idx = {"Side by side": 0, "Slider": 1, "Multi-stage grid": 2}[mode]
@@ -151,6 +160,7 @@ class ComparisonPage(QWidget):
         self.pick_list.clear()
         for i, n in enumerate(names):
             it = QListWidgetItem(n)
+            it.setToolTip(n)
             it.setFlags(it.flags() | Qt.ItemFlag.ItemIsUserCheckable)
             default_on = n not in self._unticked and not n.startswith("[Traditional DIP]  History") and i < 9
             it.setCheckState(Qt.CheckState.Checked if default_on else Qt.CheckState.Unchecked)
@@ -186,10 +196,14 @@ class ComparisonPage(QWidget):
             self.grid.addWidget(label("No results selected." if self.items else "Load an image first.", "muted"),
                                 0, 0, Qt.AlignmentFlag.AlignCenter)
             return
-        cols = 2 if len(chosen) <= 4 else 3
+        avail = max(200, self.grid_holder.width())
+        cols = max(1, min(3 if len(chosen) > 4 else 2, avail // 230, len(chosen)))
         viewers = []
+        rows = -(-len(chosen) // cols)
+        tile_h = max(190, (self.grid_scroll.viewport().height() - 8 * (rows - 1)) // rows)
         for i, (lbl, kind, img) in enumerate(chosen):
             v = ImageViewer(lbl, toolbar=False)
+            v.setMinimumHeight(tile_h)
             v.set_image(img, KIND_TAG[kind])
             self.grid.addWidget(v, i // cols, i % cols)
             viewers.append(v)

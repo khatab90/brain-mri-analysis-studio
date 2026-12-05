@@ -16,7 +16,8 @@ class ImageView(QGraphicsView):
     zoom_changed = Signal(float)     # any zoom change (for labels)
     files_dropped = Signal(list)
     user_changed = Signal()          # zoom/pan caused by the user (for linked views)
-
+    double_clicked = Signal()
+    clicked = Signal()               # press + release without dragging
     MIN_ZOOM, MAX_ZOOM = 0.05, 40.0
 
     def __init__(self, parent: QWidget | None = None, placeholder: str = "No image") -> None:
@@ -105,12 +106,20 @@ class ImageView(QGraphicsView):
         self.fit()
         self.user_changed.emit()
 
+    def mouseDoubleClickEvent(self, e) -> None:  # noqa: N802
+        self.double_clicked.emit()
+        super().mouseDoubleClickEvent(e)
+
     def mousePressEvent(self, e) -> None:  # noqa: N802
         self._panning = True
+        self._press_pos = e.position()
         super().mousePressEvent(e)
 
     def mouseReleaseEvent(self, e) -> None:  # noqa: N802
         self._panning = False
+        p0 = getattr(self, "_press_pos", None)
+        if p0 is not None and (e.position() - p0).manhattanLength() < 4:
+            self.clicked.emit()
         super().mouseReleaseEvent(e)
 
     def fit(self) -> None:
@@ -175,6 +184,7 @@ class ImageView(QGraphicsView):
 
 class ImageViewer(QFrame):
     """ImageView + caption + zoom toolbar."""
+    double_clicked = Signal()
 
     def __init__(self, title: str = "", parent: QWidget | None = None, placeholder: str = "No image",
                  toolbar: bool = True) -> None:
@@ -187,15 +197,13 @@ class ImageViewer(QFrame):
         bar = QHBoxLayout()
         bar.setContentsMargins(10, 6, 6, 6)
         bar.setSpacing(4)
-        self.title = QLabel(title)
-        self.title.setProperty("role", "h3")
+        from ui.widgets.responsive import ElidedLabel
+        self.title = ElidedLabel(title, "h3")
         self.title.setStyleSheet("background: transparent;")
-        bar.addWidget(self.title)
-        self.subtitle = QLabel("")
-        self.subtitle.setProperty("role", "small")
+        bar.addWidget(self.title, 3)
+        self.subtitle = ElidedLabel("", "small")
         self.subtitle.setStyleSheet("background: transparent;")
-        bar.addWidget(self.subtitle)
-        bar.addStretch(1)
+        bar.addWidget(self.subtitle, 2)
         self.zoom_label = QLabel("")
         self.zoom_label.setProperty("role", "small")
         self.zoom_label.setStyleSheet("background: transparent;")
@@ -205,7 +213,7 @@ class ImageViewer(QFrame):
             for name, tip, fn in (("zoom_out", "Zoom out", self.view.zoom_out),
                                   ("zoom_in", "Zoom in", self.view.zoom_in),
                                   ("fit", "Fit to window", self.view.user_fit),
-                                  ("actual", "Actual size (100 %)", self.view.actual_size)):
+                                  ("actual", "Reset view to 100 %", self.view.actual_size)):
                 b = QToolButton()
                 set_icon(b, name)
                 b.setToolTip(tip)
@@ -216,6 +224,7 @@ class ImageViewer(QFrame):
                 self.tool_buttons.append(b)
         lay.addLayout(bar)
         lay.addWidget(self.view, 1)
+        self.view.double_clicked.connect(self.double_clicked.emit)
         self.zoom_label.hide()
         self._sub_text = ""
         self.view.zoom_changed.connect(lambda _z: self._render_subtitle())
@@ -223,6 +232,13 @@ class ImageViewer(QFrame):
     def _render_subtitle(self) -> None:
         z = f"{self.view.zoom() * 100:.0f} %" if self.view.has_image() else ""
         self.subtitle.setText("  ·  ".join(t for t in (self._sub_text, z) if t))
+        self.subtitle.update()
+
+    def resizeEvent(self, event) -> None:  # noqa: N802
+        super().resizeEvent(event)
+        narrow = self.width() < 260
+        for b in self.tool_buttons:   # wheel zoom and drag-pan keep working without the buttons
+            b.setVisible(not narrow)
 
     def set_image(self, img: np.ndarray | None, subtitle: str | None = None, keep_view: bool = False) -> None:
         self.view.set_image(img, keep_view=keep_view)
@@ -236,6 +252,7 @@ class ImageViewer(QFrame):
 
     def set_title(self, text: str) -> None:
         self.title.setText(text)
+        self.title.update()
 
 
 def link_views(a: ImageView, b: ImageView) -> None:

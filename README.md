@@ -9,21 +9,22 @@ Built with Python · PySide6 · OpenCV · NumPy · Matplotlib · ReportLab · Ul
 
 > Educational/research software. Model predictions are not ground truth and not a medical diagnosis.
 
-![YOLO segmentation with the real model](docs/screenshots/06_yolo_real_model.png)
+![Image processing workspace](docs/screenshots/processing.png)
 
 ---
 
 ## 1. Features
 
-| Area | What it does |
+| Section | What it does |
 |---|---|
-| **Dashboard** | Real session counters (images, operations, segmentation runs), model status and setup instructions when the weights are missing, last opened image, recent exports, quick actions |
-| **Image Workspace** | Drag-and-drop or browse (PNG, JPG, JPEG, BMP, TIF, TIFF), zoom / fit / 100 % / pan, file and channel info, 16-bit TIFF support, histogram. The original is stored **read-only** |
-| **Processing Workspace** | 10-stage pipeline · parameter sliders · debounced **live preview** on a worker thread · Original / Processed / Side-by-side / Slider views · before/after histogram · result information · processing history with *Reset to Original* · **Educational mode** for every operation |
-| **YOLO Segmentation** | Loads `yolov11-seg-brain.pt` locally, CPU or CUDA, confidence / NMS IoU / inference size, mask opacity, Original / Mask / Coloured mask / Overlay, detection table, inference time, device. States clearly when no region is detected and draws no mask |
-| **Comparison** | Side by side (linked zoom), slider, multi-stage grid; every result is labelled *Original*, *Traditional DIP* or *AI prediction* |
-| **Results & Report** | Mask area in pixels and **Predicted Mask Area Percentage** (only when a mask exists) · **Dice / IoU / precision / recall only when you load a ground-truth mask** · history table · image exports · structured **PDF report** |
-| **Settings** | Theme (Dark Medical Studio default, Light Clinical), display mode, YOLO defaults, model folder, device, export folder, application info. Saved locally in `%APPDATA%\BrainMRIAnalysisStudio\settings.json` |
+| **Dashboard** | Open MRI Image, Start Analysis, real session counters (images, operations, model status), a workflow guide that highlights the next step, recent activity |
+| **Image Workspace** | Drag-and-drop or browse (PNG, JPG, JPEG, BMP, TIF, TIFF), zoom / fit / reset / pan, compact image information, histogram. The original is stored **read-only** |
+| **Image Processing** | Operations grouped as A Basic Processing · B Enhancement · C Noise Reduction · D Edge Detection · E Segmentation. Only the selected operation's controls, a short explanation, Apply / Reset, **live preview**, Before/After · Slider · Original · Result views, histogram, working-image (history) selector, collapsible **Learn more** educational content |
+| **YOLO Segmentation** | Step-by-step: 1 Model · 2 Input · 3 Settings (Advanced: NMS IoU, inference size) · 4 Run. Original / Mask / Coloured mask / Overlay, 4 key metrics, detection table. Clearly reports when no region is detected |
+| **Results & Evaluation** | Tabs: *Summary & Evaluation* (responsive image grid, analysis summary, **Predicted Mask Area Percentage**, ground-truth **Dice / IoU** only with a reference mask, PDF report and image export) · *Compare* (side by side, slider, multi-stage grid) · *History* |
+| **Settings** | Model folder, inference device, theme, output folder, default confidence and mask opacity |
+
+The interface adapts to 1280×720 – 1920×1080 at 100–150 % Windows scaling: the navigation collapses to icons, side panels resize or move below the image, and grids reduce their columns. See [docs/UI_REFACTOR_REPORT.md](docs/UI_REFACTOR_REPORT.md).
 
 ### Implemented DIP operations (all real algorithms)
 
@@ -81,7 +82,8 @@ python -m pytest -q tests
 
 * `test_processing.py`: every algorithm, checked against direct OpenCV calls and mathematical properties (monotonic normalization, odd kernels, connectivity, opening/closing behaviour, input never modified, …)
 * `test_io_metrics_report.py`: loading (all formats, Unicode paths, 16-bit TIFF, corrupt files, unsupported formats), history, hand-computed Dice/IoU, overlays, empty predictions, missing model, PDF content
-* `test_gui_smoke.py`: drives the real GUI headlessly: navigation, invalid images, a 6-step pipeline with chaining, live preview not being recorded, comparison, ground-truth evaluation, PDF and *Export all*
+* `test_gui_smoke.py`: drives the real GUI headlessly: navigation, invalid images, a 6-step pipeline with chaining, live preview not being recorded, comparison, ground-truth evaluation, PDF and *Export all*, responsive behaviour and a zero-issue layout audit
+* `layout_audit.py`: run `python tests/layout_audit.py out_dir` for screenshots and a clipping/overflow report at every supported resolution and scaling
 * `test_yolo_pipeline.py`: brain-model tests run automatically when `models/yolov11-seg-brain.pt` exists. Set `BRAIN_MRI_TEST_IMAGE=path\to\slice.tif` to also test inference. Setting `YOLO_PIPELINE_TEST_WEIGHTS=yolo11n-seg.pt` runs the same load → predict → mask → overlay code path with any Ultralytics segmentation checkpoint. This is a **code-path test only**; the app itself never swaps in another model.
 
 ## 5. Build the Windows EXE
@@ -124,8 +126,8 @@ This runs every DIP operation, histogram rendering, comparison composition, PDF 
 ```
 main.py                 entry point (offline env, theme, excepthook, --self-test)
 app/                    main window, navigation, theme engine, settings, session state, report builder
-ui/                     dashboard, image workspace, processing workspace, YOLO, comparison, results, settings
-ui/widgets/             image viewer (zoom/pan/link), slider compare, histogram, parameter panel, cards, icons
+ui/                     dashboard, image workspace, processing workspace, YOLO, results (+ comparison tab), settings
+ui/widgets/             image viewer, slider compare, histogram, parameter panel, cards, icons, responsive layouts
 core/                   Qt-free algorithms: loader, preprocessing, enhancement, filtering, edges, thresholding,
                         morphology, connected components, segmentation (YOLO), metrics, report, education
 workers/                QThreadPool workers (processing pool, single-thread YOLO pool)
@@ -152,7 +154,7 @@ docs/                   implementation plan and screenshots
 | Item | Status |
 |---|---|
 | All DIP stages, live preview, history, histograms, comparison, results, PDF, settings | Implemented and tested |
-| Automated tests | 54 passed, 0 skipped on the Linux build machine (including the real brain-model tests) |
+| Automated tests | 57 passed on the Linux build machine, including the real brain-model tests and responsive-layout tests (`tests/layout_audit.py`: 0 layout issues at 10 resolution/scaling combinations) |
 | Real model `yolov11-seg-brain.pt` | Loaded (YOLO11m-seg, class `tumor`). Tested on 168 real LGG slices and through the full GUI: inference, overlay, ground-truth Dice/IoU and PDF export ([example report](docs/example_report.pdf)) |
 | No-detection handling | Tested on a real tumour-free slice: 0 regions, no mask drawn |
 | Windows EXE | **Built and tested on Windows (GitHub Actions, windows-latest)**: all tests passed, then `BrainMRIAnalysisStudio.exe --self-test` on a real MRI slice passed (model loaded, tumour found, 116 ms CPU inference). Workflow: `.github/workflows/build-windows.yml` |

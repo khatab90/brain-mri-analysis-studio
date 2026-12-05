@@ -1,4 +1,4 @@
-"""Results & Evaluation page — measurements, ground-truth metrics, history, exports, PDF report."""
+"""Results & Evaluation — summary grid, ground-truth evaluation, comparison, history and export."""
 from __future__ import annotations
 
 from pathlib import Path
@@ -6,20 +6,39 @@ from pathlib import Path
 import numpy as np
 from PySide6.QtCore import Qt, QUrl
 from PySide6.QtGui import QDesktopServices
-from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QFileDialog, QGridLayout, QHBoxLayout,
-                               QHeaderView, QMessageBox, QScrollArea, QTableWidget, QTableWidgetItem, QVBoxLayout,
-                               QWidget)
+from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QDialog, QFileDialog, QHBoxLayout,
+                               QHeaderView, QMenu, QMessageBox, QScrollArea, QSizePolicy, QTableWidget,
+                               QTableWidgetItem, QTabWidget, QToolButton, QVBoxLayout, QWidget)
 
 from app.report_builder import IMAGE_CHOICES, build_report_data, segmentation_summary
 from app.state import AppState
 from core.compose import compose_grid
-from core.metrics import binarize_mask, evaluate, load_reference_mask
+from core.metrics import evaluate, load_reference_mask
 from core.report_generator import generate_report, histogram_png
 from core.segmentation import binary_mask_image, render_overlay
-from ui.widgets.common import Banner, Card, KeyValueTable, button, label
+from ui.comparison import ComparisonPage
+from ui.widgets.common import Card, KeyValueTable, button, label
+from ui.widgets.icons import set_icon
 from ui.widgets.image_viewer import ImageViewer
+from ui.widgets.responsive import FlowGrid
 from utils.file_manager import ensure_dir, read_image_unicode, safe_stem, save_image, timestamp
-from utils.validators import FILE_DIALOG_FILTER, is_binary
+from utils.validators import FILE_DIALOG_FILTER
+
+
+class EnlargeDialog(QDialog):
+    def __init__(self, parent, title: str, img: np.ndarray) -> None:
+        super().__init__(parent)
+        self.setWindowTitle(title)
+        scr = parent.screen().availableGeometry() if parent.screen() else None
+        self.resize(min(1000, scr.width() - 100) if scr else 900, min(800, scr.height() - 100) if scr else 700)
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(10, 10, 10, 10)
+        v = ImageViewer(title)
+        v.set_image(img)
+        lay.addWidget(v, 1)
+        b = button("Close")
+        b.clicked.connect(self.accept)
+        lay.addWidget(b, 0, Qt.AlignmentFlag.AlignRight)
 
 
 class ResultsPage(QWidget):
@@ -27,46 +46,69 @@ class ResultsPage(QWidget):
         super().__init__()
         self.setObjectName("Page")
         self.state, self.navigate = state, navigate
+        self._sources: list[tuple[str, np.ndarray]] = []
 
-        outer = QVBoxLayout(self)
-        outer.setContentsMargins(0, 0, 0, 0)
+        root = QVBoxLayout(self)
+        root.setContentsMargins(16, 12, 16, 12)
+        root.setSpacing(6)
+        head = QHBoxLayout()
+        head.addWidget(label("Results & Evaluation", "h2"))
+        head.addStretch(1)
+        root.addLayout(head)
+        self.tabs = QTabWidget()
+        self.tabs.setDocumentMode(True)
+        root.addWidget(self.tabs, 1)
+        self.tabs.addTab(self._build_summary(), "Summary && Evaluation")
+        self.compare = ComparisonPage(state, navigate)
+        self.compare.layout().setContentsMargins(0, 10, 0, 0)
+        self.tabs.addTab(self.compare, "Compare")
+        self.tabs.addTab(self._build_history(), "History")
+        self.tabs.currentChanged.connect(lambda i: self.compare.refresh() if i == 1 else None)
+
+        for sig in (state.image_loaded, state.history_changed, state.segmentation_changed, state.working_changed):
+            sig.connect(self.refresh)
+        self.refresh()
+
+    def show_tab(self, name: str) -> None:
+        self.tabs.setCurrentIndex({"summary": 0, "compare": 1, "history": 2}.get(name, 0))
+
+    # ================= layout =================
+    def _build_summary(self) -> QWidget:
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
-        outer.addWidget(scroll)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         body = QWidget()
         body.setObjectName("Transparent")
         scroll.setWidget(body)
         lay = QVBoxLayout(body)
-        lay.setContentsMargins(22, 18, 22, 22)
-        lay.setSpacing(14)
-        lay.addWidget(label("Results and Evaluation", "h2"))
-        lay.addWidget(label("Summary of the processed image and the model prediction. Predictions are not "
-                            "ground truth; Dice and IoU need a reference mask.", "muted", wrap=True))
+        lay.setContentsMargins(0, 10, 6, 6)
+        lay.setSpacing(12)
 
-        tiles = QGridLayout()
-        tiles.setSpacing(10)
         self.t_orig = ImageViewer("Original image", toolbar=False, placeholder="No image")
-        self.t_proc = ImageViewer("Final processed image", toolbar=False, placeholder="No processing applied")
-        self.t_mask = ImageViewer("YOLO segmentation mask", toolbar=False, placeholder="No segmentation")
-        self.t_over = ImageViewer("Overlay result", toolbar=False, placeholder="No segmentation")
-        for i, t in enumerate((self.t_orig, self.t_proc, self.t_mask, self.t_over)):
-            t.setMinimumHeight(260)
-            tiles.addWidget(t, 0, i)
-        lay.addLayout(tiles)
+        self.t_proc = ImageViewer("Processed image", toolbar=False, placeholder="No processing applied")
+        self.t_mask = ImageViewer("YOLO mask", toolbar=False, placeholder="No segmentation yet")
+        self.t_over = ImageViewer("Overlay", toolbar=False, placeholder="No segmentation yet")
+        self.tiles = [self.t_orig, self.t_proc, self.t_mask, self.t_over]
+        for t in self.tiles:
+            t.setFixedHeight(230)
+            t.view.setToolTip("Click to enlarge")
+            t.view.clicked.connect(lambda tt=t: self._enlarge(tt))
+        self.grid = FlowGrid(min_item_width=210, max_cols=4, spacing=10)
+        self.grid.set_items(self.tiles)
+        lay.addWidget(self.grid)
+        lay.addWidget(label("Click an image to inspect it at a larger size.", "hint"))
 
-        row = QHBoxLayout()
-        row.setSpacing(14)
-        meas = Card("Segmentation results & measurements", icon_name="results")
-        self.meas_table = KeyValueTable(key_width=200)
-        meas.add(self.meas_table)
-        self.meas_note = label("“Predicted Mask Area Percentage” = predicted mask pixels ÷ image pixels × 100. "
-                               "It is not a tumour volume or a clinical measurement.", "small", wrap=True)
-        meas.add(self.meas_note)
-        meas.finish()
-        row.addWidget(meas, 1)
-
-        ev = Card("Evaluation against ground truth", icon_name="check")
-        self.gt_label = label("No reference mask loaded.", "muted", wrap=True)
+        cards = FlowGrid(min_item_width=360, max_cols=2, spacing=12)
+        # --- analysis summary ---
+        summ = Card("Analysis summary", icon_name="results", margins=12, spacing=6)
+        self.meas_table = KeyValueTable(key_width=150)
+        summ.add(self.meas_table)
+        summ.add(label("Predicted Mask Area Percentage = predicted mask pixels ÷ image pixels × 100. It is not a "
+                       "tumour volume or a clinical measurement.", "hint", wrap=True))
+        summ.finish()
+        # --- ground-truth evaluation ---
+        ev = Card("Ground-truth evaluation", icon_name="check", margins=12, spacing=7)
+        self.gt_label = label("", "muted", wrap=True)
         ev.add(self.gt_label)
         grow = QHBoxLayout()
         self.gt_btn = button("  Load ground-truth mask…", "open")
@@ -76,80 +118,118 @@ class ResultsPage(QWidget):
         grow.addWidget(self.gt_btn, 1)
         grow.addWidget(self.gt_clear)
         ev.add_layout(grow)
-        self.gt_resize = QCheckBox("Allow nearest-neighbour resize if sizes differ")
+        self.gt_resize = QCheckBox("Allow resizing a mask of a different size")
         ev.add(self.gt_resize)
-        ev.add(label("Prediction to evaluate", "key"))
+        ev.add(label("Predicted mask to evaluate", "key"))
         self.pred_source = QComboBox()
+        self.pred_source.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
+        self.pred_source.currentIndexChanged.connect(lambda _i: self._update_mask_previews())
+        self._pred_user_choice = ""
+        self.pred_source.activated.connect(lambda _i: setattr(self, "_pred_user_choice",
+                                                              self.pred_source.currentText()))
         ev.add(self.pred_source)
-        self.eval_btn = button("  Compute Dice and IoU", "play", "primary")
+        self.mask_source = self.pred_source           # export of the binary mask uses the same choice
+        prev = QHBoxLayout()
+        prev.setSpacing(8)
+        self.v_pred = ImageViewer("Predicted mask", toolbar=False, placeholder="—")
+        self.v_gt = ImageViewer("Ground truth mask", toolbar=False, placeholder="Load a mask")
+        for v in (self.v_pred, self.v_gt):
+            v.setFixedHeight(150)
+            prev.addWidget(v)
+        ev.add_layout(prev)
+        self.eval_btn = button("  Calculate Dice and IoU", "play", "primary")
         self.eval_btn.clicked.connect(self.compute_eval)
         ev.add(self.eval_btn)
-        self.eval_table = KeyValueTable(key_width=170)
+        scores = QHBoxLayout()
+        self.dice_value = label("—", "score")
+        self.iou_value = label("—", "score")
+        for name, val in (("Dice score", self.dice_value), ("IoU score", self.iou_value)):
+            col = QVBoxLayout()
+            col.setSpacing(0)
+            col.addWidget(label(name, "key"))
+            col.addWidget(val)
+            scores.addLayout(col)
+        scores.addStretch(1)
+        ev.add_layout(scores)
+        self.eval_table = KeyValueTable(key_width=120)
         ev.add(self.eval_table)
-        self.eval_note = label("", "small", wrap=True)
+        self.eval_note = label("", "hint", wrap=True)
         ev.add(self.eval_note)
         ev.finish()
-        row.addWidget(ev, 1)
-        lay.addLayout(row)
+        cards.set_items([summ, ev])
+        lay.addWidget(cards)
 
-        hc = Card("Processing history", icon_name="history")
-        self.hist_table = QTableWidget(0, 7)
-        self.hist_table.setHorizontalHeaderLabels(["#", "Operation", "Stage", "Parameters", "Time (ms)", "Status",
-                                                   "Executed"])
+        # --- export bar ---
+        bar = QHBoxLayout()
+        bar.setSpacing(8)
+        self.pdf_btn = button("  Generate PDF report", "pdf", "primary")
+        self.pdf_btn.clicked.connect(self.export_pdf)
+        bar.addWidget(self.pdf_btn)
+        self.export_tool = QToolButton()
+        self.export_tool.setText("Export images")
+        set_icon(self.export_tool, "export")
+        self.export_tool.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
+        self.export_tool.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
+        menu = QMenu(self.export_tool)
+        self.export_actions = {}
+        for key, text in (("processed", "Processed image…"), ("mask", "Binary mask (selected prediction)…"),
+                          ("overlay", "YOLO overlay…"), ("histogram", "Histogram plot…"),
+                          ("comparison", "Comparison image…"), ("all", "Export everything to a folder")):
+            if key == "all":
+                menu.addSeparator()
+            self.export_actions[key] = menu.addAction(text, lambda k=key: self.export(k))
+        self.export_tool.setMenu(menu)
+        bar.addWidget(self.export_tool)
+        self.report_tool = QToolButton()
+        self.report_tool.setText("Report contents")
+        set_icon(self.report_tool, "layers")
+        self.report_tool.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
+        self.report_tool.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
+        rmenu = QMenu(self.report_tool)
+        self.include = {}
+        for k, text in IMAGE_CHOICES.items():
+            a = rmenu.addAction(text)
+            a.setCheckable(True)
+            a.setChecked(k not in ("stages", "colored"))
+            self.include[k] = a
+        self.report_tool.setMenu(rmenu)
+        bar.addWidget(self.report_tool)
+        bar.addStretch(1)
+        lay.addLayout(bar)
+        lay.addStretch(1)
+        return scroll
+
+    def _build_history(self) -> QWidget:
+        w = QWidget()
+        w.setObjectName("Transparent")
+        lay = QVBoxLayout(w)
+        lay.setContentsMargins(0, 10, 0, 0)
+        lay.setSpacing(6)
+        self.hist_table = QTableWidget(0, 6)
+        self.hist_table.setHorizontalHeaderLabels(["#", "Operation", "Parameters", "Time (ms)", "Status", "Executed"])
         self.hist_table.verticalHeader().hide()
         hh = self.hist_table.horizontalHeader()
         hh.setSectionResizeMode(QHeaderView.ResizeMode.ResizeToContents)
-        hh.setSectionResizeMode(3, QHeaderView.ResizeMode.Stretch)
+        hh.setSectionResizeMode(2, QHeaderView.ResizeMode.Stretch)
         self.hist_table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         self.hist_table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
-        self.hist_table.setMinimumHeight(200)
+        self.hist_table.setWordWrap(True)
         self.hist_table.cellDoubleClicked.connect(self._history_double)
-        hc.add(self.hist_table)
-        hc.add(label("Double-click a successful entry to make it the working image.", "small"))
-        lay.addWidget(hc)
+        lay.addWidget(self.hist_table, 1)
+        lay.addWidget(label("Double-click a successful entry to make it the working image. Every operation is kept; "
+                            "nothing is overwritten.", "hint", wrap=True))
+        return w
 
-        ex = Card("Export", icon_name="export")
-        brow = QGridLayout()
-        brow.setSpacing(8)
-        self.export_buttons = {}
-        specs = [("processed", "Processed image"), ("mask", "Binary mask"), ("overlay", "YOLO overlay"),
-                 ("histogram", "Histogram plot"), ("comparison", "Comparison image"), ("all", "Export all to folder")]
-        for i, (key, text) in enumerate(specs):
-            b = button(f"  {text}", "export" if key == "all" else "save")
-            b.clicked.connect(lambda _=False, k=key: self.export(k))
-            brow.addWidget(b, i // 3, i % 3)
-            self.export_buttons[key] = b
-        ex.add_layout(brow)
-        self.mask_source = QComboBox()
-        msrow = QHBoxLayout()
-        msrow.addWidget(label("Binary mask source:", "key"))
-        msrow.addWidget(self.mask_source, 1)
-        ex.add_layout(msrow)
-        ex.add(label("PDF report — images to include", "h3"))
-        cgrid = QGridLayout()
-        self.include: dict[str, QCheckBox] = {}
-        for i, (k, text) in enumerate(IMAGE_CHOICES.items()):
-            cb = QCheckBox(text)
-            cb.setChecked(k != "stages" and k != "colored")
-            cgrid.addWidget(cb, i // 2, i % 2)
-            self.include[k] = cb
-        ex.add_layout(cgrid)
-        prow = QHBoxLayout()
-        self.pdf_btn = button("  Generate PDF report", "pdf", "primary")
-        self.pdf_btn.clicked.connect(self.export_pdf)
-        prow.addWidget(self.pdf_btn)
-        prow.addStretch(1)
-        ex.add_layout(prow)
-        lay.addWidget(ex)
-        lay.addStretch(1)
-
-        for sig in (state.image_loaded, state.history_changed, state.segmentation_changed, state.working_changed):
-            sig.connect(self.refresh)
-        self.refresh()
-
-    # ---------- refresh ----------
+    # ================= refresh =================
     def on_show(self) -> None:
         self.refresh()
+        if self.tabs.currentIndex() == 1:
+            self.compare.refresh()
+
+    def _enlarge(self, tile: ImageViewer) -> None:
+        img = self._tile_images.get(id(tile))
+        if img is not None:
+            EnlargeDialog(self, tile.title.text(), img).exec()
 
     def _binary_sources(self) -> list[tuple[str, np.ndarray]]:
         s = self.state
@@ -170,69 +250,88 @@ class ResultsPage(QWidget):
     def refresh(self) -> None:
         s = self.state
         has = s.has_image
-        self.t_orig.set_image(s.original)
-        self.t_proc.set_image(s.working_image() if s.history.current >= 0 else None,
-                              s.working_label() if s.history.current >= 0 else None)
         res = s.displayed_segmentation()
-        if res is not None and s.segmentation is not None:
-            self.t_mask.view.set_placeholder("No region detected — no mask")
-            self.t_mask.set_image(binary_mask_image(res) if res.has_mask else None)
-            self.t_over.set_image(render_overlay(s.segmentation.source_image, res,
-                                                 float(s.settings.get("mask_opacity"))))
-        else:
-            self.t_mask.view.set_placeholder("No segmentation")
-            self.t_mask.set_image(None)
-            self.t_over.set_image(None)
+        proc = s.working_image() if s.history.current >= 0 else None
+        mask = binary_mask_image(res) if res is not None and res.has_mask else None
+        over = render_overlay(s.segmentation.source_image, res, float(s.settings.get("mask_opacity"))) \
+            if res is not None and s.segmentation is not None else None
+        self._tile_images = {id(self.t_orig): s.original, id(self.t_proc): proc, id(self.t_mask): mask,
+                             id(self.t_over): over}
+        self.t_orig.set_image(s.original)
+        self.t_proc.set_title(f"Processed — {s.working_label()}" if proc is not None else "Processed image")
+        self.t_proc.set_image(proc)
+        self.t_mask.view.set_placeholder("No region detected — no mask" if res is not None else "No segmentation yet")
+        self.t_mask.set_image(mask)
+        self.t_over.set_image(over)
 
         summary, dets, measurements = segmentation_summary(s)
         if summary is None:
-            self.meas_table.set_data({"Status": "YOLO segmentation has not been run for this image."})
+            self.meas_table.set_data({"Status": "Run YOLO segmentation to see the analysis summary."})
         else:
-            data = dict(summary)
+            m = s.model
+            data = {"Model": "YOLO11m-seg (Brain Scan AI)",
+                    "Model input": summary["Model input"],
+                    "Confidence threshold": summary["Confidence threshold"],
+                    "Detected regions": summary["Detected regions"],
+                    "Highest confidence": summary["Highest detection confidence"]}
+            if measurements:
+                data["Predicted mask area"] = f'{measurements["Predicted mask area"]}  ' \
+                                              f'({measurements["Predicted Mask Area Percentage"]})'
+            else:
+                data["Predicted mask area"] = "No valid mask — not calculated"
+            data["Inference time"] = summary["Inference time"]
+            data["Device"] = summary["Inference device"]
             if len(dets) > 1:
                 data["All confidences"] = ", ".join(d["confidence"] for d in dets)
-            data.update(measurements or {"Predicted mask area": "No valid mask — not calculated"})
             self.meas_table.set_data(data)
 
         # evaluation
-        prev = self.pred_source.currentText()
         self.pred_source.blockSignals(True)
         self.pred_source.clear()
         self._sources = self._binary_sources()
         self.pred_source.addItems([n for n, _ in self._sources])
-        if prev:
-            self.pred_source.setCurrentText(prev)
+        # the YOLO prediction (first item) is the default unless the user picked another source
+        choice = self._pred_user_choice
+        if choice and self.pred_source.findText(choice) >= 0:
+            self.pred_source.setCurrentText(choice)
         self.pred_source.blockSignals(False)
-        prev_m = self.mask_source.currentText()
-        self.mask_source.clear()
-        self.mask_source.addItems([n for n, _ in self._sources])
-        if prev_m:
-            self.mask_source.setCurrentText(prev_m)
         self.gt_btn.setEnabled(has)
+        self.gt_btn.setToolTip("" if has else "Open an MRI image first")
         self.gt_clear.setEnabled(s.ground_truth is not None)
-        self.eval_btn.setEnabled(s.ground_truth is not None and bool(self._sources))
+        can_eval = s.ground_truth is not None and bool(self._sources)
+        self.eval_btn.setEnabled(can_eval)
         if s.ground_truth is None:
-            self.gt_label.setText("No reference mask loaded.")
-            self.eval_table.set_data({"Dice": "not calculated", "IoU": "not calculated"})
-            self.eval_note.setText("Dice and IoU are only computed when a valid ground-truth (reference) mask is "
-                                   "supplied, e.g. an expert annotation from the dataset. Without one, the "
-                                   "prediction cannot be scored.")
+            self.eval_btn.setToolTip("Load a ground-truth mask first")
+            self.gt_label.setText("Load the expert (reference) mask that belongs to this image, e.g. the _mask.tif "
+                                  "file from the LGG dataset.")
+        elif not self._sources:
+            self.eval_btn.setToolTip("Run YOLO segmentation (or a thresholding step) first")
+            self.gt_label.setText(f"Ground truth: {s.ground_truth_name}. Now run YOLO segmentation to get a "
+                                  "predicted mask.")
         else:
-            self.gt_label.setText(f"Reference mask: {s.ground_truth_name}  "
-                                  f"({s.ground_truth.shape[1]} × {s.ground_truth.shape[0]}, "
-                                  f"{int(s.ground_truth.sum())} foreground px)")
-            if s.evaluation:
-                self.eval_table.set_data(s.evaluation)
-                self.eval_note.setText(s.evaluation_note)
-            else:
-                self.eval_table.set_data({"Dice": "press Compute", "IoU": "press Compute"})
-                self.eval_note.setText("")
+            self.eval_btn.setToolTip("")
+            self.gt_label.setText(f"Ground truth: {s.ground_truth_name}  ({int(s.ground_truth.sum())} foreground px)")
+        if s.evaluation:
+            self.dice_value.setText(s.evaluation["Dice coefficient"])
+            self.iou_value.setText(s.evaluation["IoU (Jaccard index)"])
+            self.eval_table.set_data({k: v for k, v in s.evaluation.items()
+                                      if k in ("Prediction evaluated", "Precision", "Recall (sensitivity)",
+                                               "TP / FP / FN (px)")})
+            self.eval_note.setText(s.evaluation_note)
+        else:
+            self.dice_value.setText("—")
+            self.iou_value.setText("—")
+            self.eval_table.set_data([])
+            self.eval_note.setText("Dice and IoU are calculated only against a valid ground-truth mask. Without one "
+                                   "the prediction cannot be scored." if s.ground_truth is None else
+                                   "Press Calculate Dice and IoU.")
+        self._update_mask_previews()
 
         # history
         h = s.history.entries
         self.hist_table.setRowCount(len(h))
         for r, e in enumerate(h):
-            vals = [e.index + 1, e.op_name, e.stage, e.params_text(), f"{e.exec_ms:.1f}",
+            vals = [e.index + 1, e.op_name, e.params_text(), f"{e.exec_ms:.1f}",
                     e.status + (f" — {e.message}" if e.message else ""), f"{e.timestamp:%H:%M:%S}"]
             for c, v in enumerate(vals):
                 it = QTableWidgetItem(str(v))
@@ -241,19 +340,29 @@ class ResultsPage(QWidget):
                     f.setBold(True)
                     it.setFont(f)
                 self.hist_table.setItem(r, c, it)
+        self.hist_table.resizeRowsToContents()
 
-        self.export_buttons["processed"].setEnabled(s.history.current >= 0)
-        self.export_buttons["mask"].setEnabled(bool(self._sources))
-        self.export_buttons["overlay"].setEnabled(res is not None)
+        self.export_actions["processed"].setEnabled(proc is not None)
+        self.export_actions["mask"].setEnabled(bool(self._sources))
+        self.export_actions["overlay"].setEnabled(res is not None)
         for k in ("histogram", "comparison", "all"):
-            self.export_buttons[k].setEnabled(has)
+            self.export_actions[k].setEnabled(has)
+        self.export_tool.setEnabled(has)
         self.pdf_btn.setEnabled(has)
+        self.pdf_btn.setToolTip("" if has else "Open an MRI image first")
+
+    def _update_mask_previews(self) -> None:
+        s = self.state
+        i = self.pred_source.currentIndex()
+        pred = self._sources[i][1] if 0 <= i < len(self._sources) else None
+        self.v_pred.set_image(pred.astype(np.uint8) * 255 if pred is not None else None)
+        self.v_gt.set_image(s.ground_truth.astype(np.uint8) * 255 if s.ground_truth is not None else None)
 
     def _history_double(self, row: int, _col: int) -> None:
         if 0 <= row < len(self.state.history.entries) and self.state.history.entries[row].status == "success":
             self.state.select_history(row)
 
-    # ---------- ground truth ----------
+    # ================= ground truth =================
     def load_gt(self) -> None:
         s = self.state
         path, _ = QFileDialog.getOpenFileName(self, "Load ground-truth mask", "", FILE_DIALOG_FILTER)
@@ -268,8 +377,8 @@ class ResultsPage(QWidget):
             mask, notes = load_reference_mask(raw if raw.dtype == np.uint8 else (raw > 0).astype(np.uint8) * 255,
                                               target, self.gt_resize.isChecked())
         except ValueError as exc:
-            QMessageBox.warning(self, "Mask size mismatch", f"{exc}\n\nTick “Allow nearest-neighbour resize” "
-                                "only if the mask belongs to this image.")
+            QMessageBox.warning(self, "Mask size mismatch", f"{exc}\n\nTick “Allow resizing a mask of a different "
+                                "size” only if the mask belongs to this image.")
             return
         s.ground_truth = mask
         s.ground_truth_name = Path(path).name
@@ -310,8 +419,9 @@ class ResultsPage(QWidget):
             note += " Both masks are empty: scores are 1.0 by convention."
         s.evaluation_note = note
         self.refresh()
+        s.stats_changed.emit()
 
-    # ---------- exports ----------
+    # ================= exports =================
     def _default_dir(self) -> Path:
         return ensure_dir(self.state.settings.get("export_dir"))
 
@@ -326,13 +436,14 @@ class ResultsPage(QWidget):
     def _record(self, path: Path) -> None:
         self.state.settings.add_recent_export(str(path))
         self.state.status_message.emit(f"Saved {path}", 6000)
+        self.state.stats_changed.emit()
 
     def _images_for(self, key: str) -> np.ndarray | None:
         s = self.state
         if key == "processed":
             return s.working_image() if s.history.current >= 0 else None
         if key == "mask":
-            i = self.mask_source.currentIndex()
+            i = self.pred_source.currentIndex()
             return (self._sources[i][1].astype(np.uint8) * 255) if 0 <= i < len(self._sources) else None
         if key == "overlay":
             res = s.displayed_segmentation()
@@ -366,7 +477,7 @@ class ResultsPage(QWidget):
             if img is None:
                 QMessageBox.information(self, "Nothing to export", "This result is not available yet.")
                 return
-            if key == "mask" and not img.any() and self.mask_source.currentText().startswith("YOLO"):
+            if key == "mask" and not img.any() and self.pred_source.currentText().startswith("YOLO"):
                 QMessageBox.information(self, "No mask", "The model detected no region, so there is no mask to save.")
                 return
             path = self._save_dialog(key)
@@ -381,7 +492,7 @@ class ResultsPage(QWidget):
         written = []
         for key in ("processed", "mask", "overlay", "comparison"):
             img = self._images_for(key)
-            if key == "mask" and img is not None and not img.any() and self.mask_source.currentText().startswith("YOLO"):
+            if key == "mask" and img is not None and not img.any() and self.pred_source.currentText().startswith("YOLO"):
                 continue  # the model detected nothing: no mask file is written
             if img is not None:
                 written.append(save_image(folder / f"{self._stem()}_{key}.png", img))
@@ -392,11 +503,12 @@ class ResultsPage(QWidget):
         written.append(pdf)
         for p in written:
             s.settings.add_recent_export(str(p))
-        QMessageBox.information(self, "Export complete", f"{len(written)} files written to:\n{folder}")
+        s.stats_changed.emit()
+        s.status_message.emit(f"{len(written)} files written to {folder}", 8000)
         QDesktopServices.openUrl(QUrl.fromLocalFile(str(folder)))
 
     def _include(self) -> dict[str, bool]:
-        return {k: cb.isChecked() for k, cb in self.include.items()}
+        return {k: a.isChecked() for k, a in self.include.items()}
 
     def export_pdf(self) -> None:
         s = self.state
@@ -412,6 +524,5 @@ class ResultsPage(QWidget):
             QMessageBox.warning(self, "Report failed", str(exc))
             return
         self._record(out)
-        if QMessageBox.question(self, "Report created", f"Report saved to:\n{out}\n\nOpen it now?") == \
-                QMessageBox.StandardButton.Yes:
-            QDesktopServices.openUrl(QUrl.fromLocalFile(str(out)))
+        s.status_message.emit(f"PDF report saved: {out}", 8000)
+        QDesktopServices.openUrl(QUrl.fromLocalFile(str(out)))

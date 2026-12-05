@@ -78,8 +78,13 @@ def main() -> int:
     from app.main_window import MainWindow  # imported after QApplication exists
 
     win = MainWindow(state)
-    win.resize(1440, 900)
-    win.show()
+    screen = app.primaryScreen().availableGeometry() if app.primaryScreen() else None
+    if screen is not None and (screen.width() < 1500 or screen.height() < 900):
+        win.showMaximized()                      # small / high-scaling screens: use all space
+    else:
+        win.resize(min(1500, screen.width() - 80) if screen else 1440,
+                   min(920, screen.height() - 60) if screen else 900)
+        win.show()
     if len(sys.argv) > 1 and Path(sys.argv[1]).is_file():
         win.open_image_path(sys.argv[1])
     return app.exec()

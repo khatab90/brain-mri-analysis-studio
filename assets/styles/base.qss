@@ -130,3 +130,33 @@ QMessageBox { background: $panel; }
 QDialog { background: $bg; }
 QGroupBox { border: 1px solid $border; border-radius: 8px; margin-top: 14px; padding-top: 8px; }
 QGroupBox::title { subcontrol-origin: margin; left: 10px; padding: 0 4px; color: $text2; }
+
+/* ---------- refactor additions ---------- */
+QLabel[role="metric"] { font-size: 15pt; font-weight: 700; color: $text; }
+QLabel[role="step"] { color: white; background: $accent; border-radius: 10px; min-width: 20px; max-width: 20px;
+  min-height: 20px; max-height: 20px; font-weight: 700; qproperty-alignment: AlignCenter; }
+QLabel[role="step-done"] { color: white; background: $success; border-radius: 10px; min-width: 20px; max-width: 20px;
+  min-height: 20px; max-height: 20px; font-weight: 700; qproperty-alignment: AlignCenter; }
+QLabel[role="step-idle"] { color: $text2; background: $panel_alt; border: 1px solid $border; border-radius: 10px;
+  min-width: 20px; max-width: 20px; min-height: 20px; max-height: 20px; font-weight: 700; qproperty-alignment: AlignCenter; }
+QLabel[role="score"] { font-size: 20pt; font-weight: 700; color: $accent2; }
+QLabel[role="hint"] { color: $text2; font-size: 8.5pt; }
+QToolButton#CollapseHeader { background: transparent; border: none; padding: 4px 2px; color: $text; font-weight: 600;
+  text-align: left; }
+QToolButton#CollapseHeader:hover { color: $accent2; background: transparent; }
+QListWidget#OpList { background: transparent; border: none; }
+QListWidget#OpList::item { padding: 6px 8px; margin: 0; border-radius: 6px; color: $text2; }
+QListWidget#OpList::item:hover { background: $hover; color: $text; }
+QListWidget#OpList::item:selected { background: $accent_soft; color: $text; border-left: 3px solid $accent; }
+QTabWidget::pane { border: none; top: -1px; }
+QTabBar::tab { background: transparent; color: $text2; padding: 8px 16px; border: none; border-bottom: 2px solid transparent;
+  font-weight: 600; }
+QTabBar::tab:hover { color: $text; }
+QTabBar::tab:selected { color: $text; border-bottom: 2px solid $accent; }
+QFrame#WorkflowStep { background: $panel; border: 1px solid $border; border-radius: 8px; }
+QFrame#WorkflowStep[done="true"] { border-color: $success; }
+QFrame#WorkflowStep[next="true"] { border-color: $accent; background: $accent_soft; }
+QPushButton#NavButton[compact="true"] { text-align: center; padding: 9px 0; }
+QPushButton#NavButton[compact="true"]:checked { padding-left: 0; }
+QToolButton[variant="primary"] { background: $accent; border-color: $accent; color: white; font-weight: 600; }
+QToolButton::menu-indicator { subcontrol-position: right center; right: 6px; }
