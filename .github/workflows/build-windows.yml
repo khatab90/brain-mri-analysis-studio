@@ -83,7 +83,16 @@ jobs:
           New-Item -ItemType Directory -Force release | Out-Null
           Push-Location dist
           7z a -tzip -mx=5 ../release/BrainMRIAnalysisStudio-Windows.zip BrainMRIAnalysisStudio | Out-Null
-          7z a -t7z -mx=7 -sfx7z.sfx ../release/BrainMRIAnalysisStudio-Windows-Setup.exe BrainMRIAnalysisStudio | Out-Null
+          # the self-extractor module ships with the full 7-Zip install, not with the bare 7z.exe on the runner
+          $sfxMod = @("C:\Program Files\7-Zip\7z.sfx", "C:\Program Files (x86)\7-Zip\7z.sfx") | Where-Object { Test-Path $_ } | Select-Object -First 1
+          if (-not $sfxMod) {
+            choco install 7zip.install -y --no-progress | Out-Null
+            $sfxMod = "C:\Program Files\7-Zip\7z.sfx"
+          }
+          if (-not (Test-Path $sfxMod)) { throw "7z.sfx module not found" }
+          Write-Host "SFX module: $sfxMod"
+          & "C:\Program Files\7-Zip\7z.exe" a -t7z -mx=7 "-sfx$sfxMod" ../release/BrainMRIAnalysisStudio-Windows-Setup.exe BrainMRIAnalysisStudio | Out-Null
+          if ($LASTEXITCODE -ne 0) { throw "creating the self-extracting EXE failed" }
           Pop-Location
           7z t release/BrainMRIAnalysisStudio-Windows.zip | Select-String "Everything is Ok|Files:|Size:"
           if ($LASTEXITCODE -ne 0) { throw "zip test failed" }
