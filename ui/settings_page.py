@@ -8,13 +8,12 @@ from pathlib import Path
 from PySide6.QtCore import Qt, QUrl
 from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import (QComboBox, QDoubleSpinBox, QFileDialog, QFormLayout, QHBoxLayout, QLineEdit,
-                               QMessageBox, QScrollArea, QSizePolicy, QVBoxLayout, QWidget)
+                               QMessageBox, QSizePolicy, QVBoxLayout, QWidget)
 
 from app import theme
 from app.state import AppState
 from core.segmentation import ModelState
 from ui.widgets.common import Card, button, label, set_role
-from ui.widgets.responsive import Collapsible
 from utils.paths import APP_DISPLAY_NAME, APP_VERSION, MODEL_FILENAME, MODEL_REPO_URL, candidate_model_paths, \
     user_data_dir
 
@@ -43,24 +42,9 @@ class SettingsPage(QWidget):
         self.state, self.navigate, self.load_model, self.change_theme = state, navigate, load_model, change_theme
         st = state.settings
 
-        outer = QVBoxLayout(self)
-        outer.setContentsMargins(0, 0, 0, 0)
-        scroll = QScrollArea()
-        scroll.setWidgetResizable(True)
-        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        outer.addWidget(scroll)
-        body = QWidget()
-        body.setObjectName("Transparent")
-        scroll.setWidget(body)
-        center = QHBoxLayout(body)
-        center.setContentsMargins(20, 14, 20, 20)
-        col_w = QWidget()
-        col_w.setObjectName("Transparent")
-        col_w.setMaximumWidth(780)
-        col = QVBoxLayout(col_w)
-        col.setContentsMargins(0, 0, 0, 0)
+        col = QVBoxLayout(self)              # fixed page: no scrolling
+        col.setContentsMargins(20, 14, 20, 16)
         col.setSpacing(12)
-        center.addWidget(col_w, 1)
 
         col.addWidget(label("Settings", "h2"))
         col.addWidget(label("Saved automatically on this computer. The application works offline.", "hint", wrap=True))
@@ -69,8 +53,11 @@ class SettingsPage(QWidget):
         mc = Card("YOLO model", icon_name="cpu", margins=14, spacing=8)
         self.model_badge = label("", "badge-info")
         mc.header.addWidget(self.model_badge)
-        self.model_msg = label("", "muted", wrap=True, selectable=True)
+        from ui.widgets.responsive import ElidedLabel
+        self.model_msg = ElidedLabel("", "muted")          # one line each — never grows the card
+        self.model_path = ElidedLabel("", "hint", mode=Qt.TextElideMode.ElideMiddle)
         mc.add(self.model_msg)
+        mc.add(self.model_path)
         f = _form()
         prow = QHBoxLayout()
         self.model_dir = QLineEdit(st.get("model_dir"))
@@ -101,7 +88,9 @@ class SettingsPage(QWidget):
         r2.addWidget(ob)
         r2.addStretch(1)
         mc.add_layout(r2)
-        col.addWidget(mc)
+        cards = QHBoxLayout()               # the two cards sit side by side
+        cards.setSpacing(12)
+        cards.addWidget(mc, 1)
 
         # --- application preferences ---
         pc = Card("Preferences", icon_name="settings", margins=14, spacing=8)
@@ -133,17 +122,15 @@ class SettingsPage(QWidget):
         self.opacity.valueChanged.connect(lambda v: st.set("mask_opacity", round(v, 2)))
         f2.addRow(label("Default mask opacity", "key"), self.opacity)
         pc.add_layout(f2)
-        col.addWidget(pc)
+        pc.finish()
+        mc.finish()
+        cards.addWidget(pc, 1)
+        col.addLayout(cards)
 
-        # --- about (collapsed) ---
-        about = Collapsible(f"About {APP_DISPLAY_NAME} {APP_VERSION}", expanded=False)
-        about.add(label(
-            f"Python {platform.python_version()} · {platform.system()} {platform.release()} · "
-            f"PySide6 {_ver('PySide6')} · OpenCV {_ver('opencv-python') if _ver('opencv-python') != '—' else _ver('opencv-python-headless')} · "
-            f"Ultralytics {_ver('ultralytics')} · PyTorch {_ver('torch')}", "hint", wrap=True, selectable=True))
-        about.add(label(f"Model source: {MODEL_REPO_URL}. Ultralytics and the pretrained model are AGPL-3.0. "
-                        "Academic/educational use — not a medical device.", "hint", wrap=True, selectable=True))
-        about.add(label(f"Settings file: {user_data_dir() / 'settings.json'}", "hint", wrap=True, selectable=True))
+        about = label(f"{APP_DISPLAY_NAME} {APP_VERSION} · Python {platform.python_version()} · PySide6 {_ver('PySide6')} · "
+                      f"Ultralytics {_ver('ultralytics')} · PyTorch {_ver('torch')}. Ultralytics and the model are "
+                      "AGPL-3.0. Academic use — not a medical device.", "hint", wrap=True, selectable=True)
+        about.setToolTip(f"Model source: {MODEL_REPO_URL}\nSettings file: {user_data_dir() / 'settings.json'}")
         col.addWidget(about)
         rrow = QHBoxLayout()
         rrow.addStretch(1)
@@ -167,15 +154,18 @@ class SettingsPage(QWidget):
         self.model_badge.setText(m.state.value)
         set_role(self.model_badge, role)
         found = m.locate(s.settings.get("model_dir") or None)
+        names = list(m.info.class_names.values())
+        cls = ", ".join(names) if len(names) <= 3 else f"{len(names)} classes"
         if m.state == ModelState.READY:
-            msg = (f"{MODEL_FILENAME} loaded on {m.info.device_name} — classes: "
-                   f"{', '.join(m.info.class_names.values())}.\n{found}")
+            msg, path = f"Loaded on {m.info.device_name} — class: {cls}", str(found or "")
         elif found:
-            msg = f"Weights found: {found}\n{m.message.splitlines()[0] if m.message else ''}"
+            msg, path = (m.message.splitlines()[0] if m.message else "Weights found."), str(found)
         else:
-            msg = (f"{MODEL_FILENAME} was not found. Download it from {MODEL_REPO_URL} and put it in the models "
-                   "folder next to the application, or choose its folder below.")
+            msg, path = f"{MODEL_FILENAME} not found — choose its folder below.", f"Download: {MODEL_REPO_URL}"
         self.model_msg.setText(msg)
+        self.model_path.setText(path)
+        for lbl in (self.model_msg, self.model_path):
+            lbl.update()
         self.model_msg.setToolTip("Searched:\n" + "\n".join(str(p) for p in
                                                              candidate_model_paths(s.settings.get("model_dir") or None)))
         self.reload_btn.setEnabled(m.state != ModelState.LOADING)

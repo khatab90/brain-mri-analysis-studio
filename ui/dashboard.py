@@ -5,7 +5,7 @@ from pathlib import Path
 
 from PySide6.QtCore import Qt, QUrl
 from PySide6.QtGui import QDesktopServices
-from PySide6.QtWidgets import (QFrame, QHBoxLayout, QLabel, QListWidget, QListWidgetItem, QScrollArea,
+from PySide6.QtWidgets import (QFrame, QHBoxLayout, QLabel, QListWidget, QListWidgetItem,
                                QSizePolicy, QVBoxLayout, QWidget)
 
 from app.state import AppState
@@ -66,18 +66,10 @@ class DashboardPage(QWidget):
         self.setObjectName("Page")
         self.state, self.navigate, self.open_dialog = state, navigate, open_dialog
 
-        outer = QVBoxLayout(self)
-        outer.setContentsMargins(0, 0, 0, 0)
-        scroll = QScrollArea()
-        scroll.setWidgetResizable(True)
-        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        outer.addWidget(scroll)
-        body = QWidget()
-        body.setObjectName("Transparent")
-        scroll.setWidget(body)
-        lay = QVBoxLayout(body)
-        lay.setContentsMargins(26, 22, 26, 22)
-        lay.setSpacing(16)
+        lay = QVBoxLayout(self)              # fixed page: no scrolling
+        lay.setContentsMargins(24, 16, 24, 14)
+        lay.setSpacing(12)
+        self._lay = lay
 
         # header
         head = QHBoxLayout()
@@ -88,8 +80,9 @@ class DashboardPage(QWidget):
         tl = QVBoxLayout()
         tl.setSpacing(3)
         tl.addWidget(label("Brain MRI Analysis Studio", "h1", wrap=True))
-        tl.addWidget(label("Digital Image Processing and pretrained YOLO11 tumour-region segmentation for brain "
-                           "MRI — an academic, offline workstation.", "muted", wrap=True))
+        self.description = label("Digital Image Processing and pretrained YOLO11 tumour-region segmentation for "
+                                 "brain MRI — an academic, offline workstation.", "muted", wrap=True)
+        tl.addWidget(self.description)
         head.addLayout(tl, 1)
         lay.addLayout(head)
 
@@ -132,7 +125,7 @@ class DashboardPage(QWidget):
             st = WorkflowStep(i, title, hint, lambda p=page, k=key: self._step_clicked(k, p))
             self.steps[key] = st
             tiles.append(st)
-        flow = FlowGrid(min_item_width=190, max_cols=5, spacing=8)
+        flow = FlowGrid(min_item_width=125, max_cols=5, spacing=8)
         flow.set_items(tiles)
         lay.addWidget(flow)
 
@@ -147,18 +140,22 @@ class DashboardPage(QWidget):
         row.addWidget(self.reopen_btn, 0, Qt.AlignmentFlag.AlignTop)
         rec.add_layout(row)
         self.recent = QListWidget()
-        self.recent.setMaximumHeight(130)
+        self.recent.setFixedHeight(4 * 26 + 6)            # at most 4 entries — the list never scrolls
+        self.recent.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.recent.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.recent.itemDoubleClicked.connect(self._open_recent)
         rec.add(self.recent)
         frow = QHBoxLayout()
-        frow.addWidget(label("Double-click an export to open it.", "hint"), 1)
+        self.recent_hint = label("Double-click an export to open it.", "hint")
+        frow.addWidget(self.recent_hint, 1)
         folder_btn = button("Open output folder", "folder")
         folder_btn.clicked.connect(self.open_results_folder)
         frow.addWidget(folder_btn)
         rec.add_layout(frow)
         lay.addWidget(rec)
-        lay.addWidget(label("Educational and research use. Model predictions are not ground truth and not a "
-                            "medical diagnosis.", "hint", wrap=True))
+        self.disclaimer = label("Educational and research use. Model predictions are not ground truth and not a "
+                                "medical diagnosis.", "hint", wrap=True)
+        lay.addWidget(self.disclaimer)
         lay.addStretch(1)
 
         for sig in (state.stats_changed, state.model_changed, state.image_loaded, state.segmentation_changed,
@@ -169,6 +166,17 @@ class DashboardPage(QWidget):
 
     def on_show(self) -> None:
         self.refresh()
+
+    def resizeEvent(self, event) -> None:  # noqa: N802
+        super().resizeEvent(event)
+        h = self.height()
+        # short windows: drop secondary text instead of scrolling
+        self.description.setVisible(h >= 560)
+        self.action_hint.setVisible(h >= 520)
+        self.disclaimer.setVisible(h >= 640)
+        self.recent.setVisible(h >= 600)
+        self.recent_hint.setVisible(h >= 600)
+        self._lay.setSpacing(12 if h >= 600 else 8)
 
     def _step_clicked(self, key: str, page: str) -> None:
         if key == "open" and not self.state.has_image:
@@ -218,7 +226,7 @@ class DashboardPage(QWidget):
         self.reopen_btn.setVisible(bool(last) and Path(last).is_file() and not s.has_image)
 
         self.recent.clear()
-        items = [p for p in s.settings.get("recent_exports", []) if Path(p).exists()][:6]
+        items = [p for p in s.settings.get("recent_exports", []) if Path(p).exists()][:4]
         if not items:
             it = QListWidgetItem("No exports yet — saved images and reports will appear here.")
             it.setFlags(Qt.ItemFlag.NoItemFlags)

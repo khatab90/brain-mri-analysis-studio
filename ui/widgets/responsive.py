@@ -43,47 +43,28 @@ class ElidedLabel(QLabel):
         p.drawText(r, int(self.alignment() | Qt.AlignmentFlag.AlignVCenter), text)
 
 
-class SidePanel(QScrollArea):
-    """Scrollable side column: vertical scrolling only, content always fits the width."""
+class SidePanel(QWidget):
+    """Fixed side column (no scrolling): content is laid out to fit the available height."""
 
-    def __init__(self, parent: QWidget | None = None, spacing: int = 12, margins=(0, 0, 6, 0)) -> None:
+    def __init__(self, parent: QWidget | None = None, spacing: int = 12, margins=(0, 0, 0, 0)) -> None:
         super().__init__(parent)
-        self.setWidgetResizable(True)
-        self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        self.setFrameShape(QFrame.Shape.NoFrame)
-        self.body = QWidget()
-        self.body.setObjectName("Transparent")
-        self.setWidget(self.body)
-        self.lay = QVBoxLayout(self.body)
+        self.setObjectName("Transparent")
+        self.body = self
+        self.lay = QVBoxLayout(self)
         self.lay.setContentsMargins(*margins)
         self.lay.setSpacing(spacing)
 
     def add(self, w: QWidget, stretch: int = 0) -> None:
         self.lay.addWidget(w, stretch)
 
+    def add_layout(self, lay, stretch: int = 0) -> None:
+        self.lay.addLayout(lay, stretch)
+
     def finish(self) -> None:
         self.lay.addStretch(1)
 
-    def fit_content(self) -> None:
-        """Let the panel be only as tall as its content, so widgets placed after it (e.g. an action
-        bar) sit directly below the content — and still scroll when space runs out."""
-        lay = self.body.layout()
-        lay.activate()
-        width = self.viewport().width() if self.viewport().width() > 50 else self.width()
-        h = lay.heightForWidth(width) if lay.hasHeightForWidth() else lay.sizeHint().height()
-        h = max(h, lay.sizeHint().height() if not lay.hasHeightForWidth() else 0)
-        h += self.frameWidth() * 2 + 2
-        if self.maximumHeight() != max(60, h):
-            self.setMaximumHeight(max(60, h))
-        if not getattr(self, "_watching", False):   # refit when the panel width changes
-            self._watching = True
-            self._last_w = self.width()
-            on_resize(self, self._refit_on_width)
-
-    def _refit_on_width(self, w: int) -> None:
-        if w != getattr(self, "_last_w", w):
-            self._last_w = w
-            self.fit_content()
+    def fit_content(self) -> None:   # kept for compatibility (nothing scrolls any more)
+        return
 
 
 class ResponsivePane(QWidget):

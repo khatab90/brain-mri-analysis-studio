@@ -5,7 +5,7 @@ from pathlib import Path
 
 import numpy as np
 from PySide6.QtCore import Qt, QTimer
-from PySide6.QtWidgets import (QAbstractItemView, QButtonGroup, QCheckBox, QComboBox, QFileDialog, QFrame,
+from PySide6.QtWidgets import (QAbstractItemView, QButtonGroup, QCheckBox, QComboBox, QFileDialog, QFrame, QGridLayout,
                                QHBoxLayout, QHeaderView, QLabel, QMenu, QMessageBox, QProgressBar, QRadioButton,
                                QSizePolicy, QSlider, QTableWidget, QTableWidgetItem, QToolButton, QVBoxLayout,
                                QWidget)
@@ -15,7 +15,7 @@ from core.segmentation import DEFAULT_IMGSZ, ModelState, binary_mask_image, colo
 from ui.widgets.common import Banner, Segmented, StatCard, button, label, set_role
 from ui.widgets.icons import set_icon
 from ui.widgets.image_viewer import ImageViewer
-from ui.widgets.responsive import Collapsible, ElidedLabel, FlowGrid, ResponsivePane, SidePanel, on_resize
+from ui.widgets.responsive import ElidedLabel, FlowGrid, ResponsivePane, SidePanel, on_resize
 from utils.file_manager import safe_stem, save_image, timestamp
 from workers.yolo_worker import predict_async
 
@@ -63,13 +63,28 @@ class YoloPage(QWidget):
         root.setContentsMargins(16, 12, 16, 12)
         root.setSpacing(10)
         top = QHBoxLayout()
+        top.setSpacing(8)
         top.addWidget(label("YOLO Segmentation", "h2"))
-        top.addWidget(label("pretrained YOLO11m-seg · inference only", "hint"), 1)
+        top.addStretch(1)
+        # model status lives in the header (always visible)
+        self.model_badge = label("", "badge-info")
+        top.addWidget(self.model_badge)
+        self.model_detail = ElidedLabel("", "hint")
+        self.model_detail.setMinimumWidth(60)
+        top.addWidget(self.model_detail, 2)
+        self.load_btn = button("  Reload model", "reset")
+        self.load_btn.clicked.connect(self.load_model)
+        top.addWidget(self.load_btn)
+        self.settings_btn = QToolButton()
+        set_icon(self.settings_btn, "settings")
+        self.settings_btn.setToolTip("Model settings (weights folder, device)")
+        self.settings_btn.clicked.connect(lambda: self.navigate("settings"))
+        top.addWidget(self.settings_btn)
         root.addLayout(top)
 
         side = self._build_steps()
         main = self._build_results()
-        self.pane = ResponsivePane(main, side, breakpoint=650, side_min=300, side_max=350, ratio=0.30,
+        self.pane = ResponsivePane(main, side, breakpoint=650, side_min=290, side_max=340, ratio=0.28,
                                    side_first=True, stacked_height_ratio=0.46)
         root.addWidget(self.pane, 1)
         on_resize(main, lambda w: self.mode.adapt(max(140, w - 280)))
@@ -85,76 +100,61 @@ class YoloPage(QWidget):
 
     # ---------- left: workflow steps ----------
     def _build_steps(self) -> QWidget:
-        side = SidePanel(spacing=10)
+        side = SidePanel(spacing=8)
         st = self.state.settings
 
-        self.step1 = Step(1, "Model")
-        self.model_badge = label("", "badge-info")
-        self.step1.right.addWidget(self.model_badge)
-        self.model_line = label("Brain Scan AI – YOLO11m-seg (class: tumor)", "muted", wrap=True)
-        self.step1.lay.addWidget(self.model_line)
-        self.model_detail = label("", "hint", wrap=True)
-        self.step1.lay.addWidget(self.model_detail)
-        mrow = QHBoxLayout()
-        self.load_btn = button("  Reload model", "reset")
-        self.load_btn.clicked.connect(self.load_model)
-        mrow.addWidget(self.load_btn, 1)
-        self.settings_btn = QToolButton()
-        set_icon(self.settings_btn, "settings")
-        self.settings_btn.setToolTip("Model settings (weights folder, device)")
-        self.settings_btn.clicked.connect(lambda: self.navigate("settings"))
-        mrow.addWidget(self.settings_btn)
-        self.step1.lay.addLayout(mrow)
-        side.add(self.step1)
-
-        self.step2 = Step(2, "Input image")
+        self.step2 = Step(1, "Input image")
         self.rb_original = QRadioButton("Original (recommended)")
         self.rb_working = QRadioButton("Current working image")
         self.rb_original.setChecked(True)
+        self.rb_original.setToolTip("The model was trained on unprocessed MRI slices, so the original image is "
+                                    "recommended. A processed image can be used for comparison.")
         grp = QButtonGroup(self)
         grp.addButton(self.rb_original)
         grp.addButton(self.rb_working)
         self.step2.lay.addWidget(self.rb_original)
         self.step2.lay.addWidget(self.rb_working)
-        self.working_hint = label("", "hint", wrap=True)
+        self.working_hint = ElidedLabel("", "hint")
         self.step2.lay.addWidget(self.working_hint)
-        self.source_note = label("The model was trained on unprocessed MRI slices, so use the original. A processed "
-                                 "image can be used for comparison.", "hint", wrap=True)
-        self.step2.lay.addWidget(self.source_note)
         side.add(self.step2)
-        # backwards-compatible combo used by older code/tests
-        self.source = QComboBox()
+        self.source = QComboBox()      # backwards-compatible selector used by older code/tests
         self.source.addItems(["Original image", "Current working image"])
         self.source.hide()
         self.rb_original.toggled.connect(lambda on: self.source.setCurrentIndex(0 if on else 1))
         self.source.currentIndexChanged.connect(lambda i: (self.rb_original if i == 0 else self.rb_working)
                                                 .setChecked(True))
 
-        self.step3 = Step(3, "Settings")
-        self.conf_label = label("", "key")
-        self.step3.lay.addWidget(self.conf_label)
+        self.step3 = Step(2, "Settings")
+        g = QGridLayout()
+        g.setHorizontalSpacing(8)
+        g.setVerticalSpacing(6)
+        g.setColumnStretch(1, 1)
         self.conf = QSlider(Qt.Orientation.Horizontal)
         self.conf.setRange(1, 95)
         self.conf.setValue(int(round(float(st.get("yolo_confidence")) * 100)))
         self.conf.valueChanged.connect(self._conf_changed)
-        self.step3.lay.addWidget(self.conf)
-        adv = Collapsible("Advanced", expanded=False)
-        self.iou_label = label("", "key")
-        adv.add(self.iou_label)
+        self.conf_label = label("", "value")
+        g.addWidget(label("Confidence", "key"), 0, 0)
+        g.addWidget(self.conf, 0, 1)
+        g.addWidget(self.conf_label, 0, 2)
         self.iou = QSlider(Qt.Orientation.Horizontal)
         self.iou.setRange(30, 90)
         self.iou.setValue(int(round(float(st.get("yolo_iou")) * 100)))
         self.iou.valueChanged.connect(self._iou_changed)
-        adv.add(self.iou)
-        adv.add(label("Inference size (model trained at 256 × 256)", "key", wrap=True))
+        self.iou_label = label("", "value")
+        g.addWidget(label("NMS IoU", "key"), 1, 0)
+        g.addWidget(self.iou, 1, 1)
+        g.addWidget(self.iou_label, 1, 2)
         self.imgsz = QComboBox()
         self.imgsz.addItems(["256", "320", "416", "512", "640"])
         self.imgsz.setCurrentText(str(st.get("yolo_imgsz") or DEFAULT_IMGSZ))
-        adv.add(self.imgsz)
-        self.step3.lay.addWidget(adv)
+        self.imgsz.setToolTip("The model was trained at 256 × 256")
+        g.addWidget(label("Input size", "key"), 2, 0)
+        g.addWidget(self.imgsz, 2, 1, 1, 2)
+        self.step3.lay.addLayout(g)
         side.add(self.step3)
 
-        self.step4 = Step(4, "Run")
+        self.step4 = Step(3, "Run")
         self.run_btn = button("  Run Segmentation", "play", "primary")
         self.run_btn.setMinimumHeight(42)
         self.run_btn.clicked.connect(self.run_inference)
@@ -166,19 +166,10 @@ class YoloPage(QWidget):
         self.step4.lay.addWidget(self.progress)
         self.run_status = label("", "hint", wrap=True)
         self.step4.lay.addWidget(self.run_status)
+        side.add(self.step4)
         side.finish()
-        holder = QWidget()                       # step 4 stays pinned below the scrolling steps
-        holder.setObjectName("Transparent")
-        hl = QVBoxLayout(holder)
-        hl.setContentsMargins(0, 0, 0, 0)
-        hl.setSpacing(8)
-        hl.addWidget(side, 100)          # takes the space first (capped at its content height)
-        hl.addWidget(self.step4)
-        hl.addStretch(1)
         self.steps_scroll = side
-        adv.toggled.connect(lambda _on: QTimer.singleShot(0, side.fit_content))
-        QTimer.singleShot(0, side.fit_content)
-        return holder
+        return side
 
     # ---------- right: results ----------
     def _build_results(self) -> QWidget:
@@ -250,6 +241,8 @@ class YoloPage(QWidget):
         self.det_table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         self.det_table.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
         self.det_table.setFixedHeight(88)
+        self.det_table.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.det_table.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         lay.addWidget(self.det_table)
         return w
 
@@ -267,11 +260,12 @@ class YoloPage(QWidget):
     def _update_source_label(self) -> None:
         self.rb_working.setToolTip(self.state.working_label())
         self.working_hint.setText(f"Working image: {self.state.working_label()}")
+        self.working_hint.update()
         self.source.setItemText(1, f"Current working image — {self.state.working_label()}")
 
     def _conf_changed(self, v: int, rerun: bool = True) -> None:
         c = v / 100
-        self.conf_label.setText(f"Confidence threshold: {c:.2f}")
+        self.conf_label.setText(f"{c:.2f}")
         self.state.display_conf = c
         run = self.state.segmentation
         if run is not None:
@@ -283,7 +277,7 @@ class YoloPage(QWidget):
                 self._rerun_timer.start()
 
     def _iou_changed(self, v: int) -> None:
-        self.iou_label.setText(f"NMS IoU threshold: {v / 100:.2f}")
+        self.iou_label.setText(f"{v / 100:.2f}")
 
     def _opacity_changed(self, v: int) -> None:
         self.op_label.setText(f"Opacity {v} %")
@@ -292,7 +286,6 @@ class YoloPage(QWidget):
 
     # ---------- model ----------
     def refresh_model(self) -> None:
-        QTimer.singleShot(0, self.steps_scroll.fit_content)
         m = self.state.model
         role = {ModelState.READY: "badge-ok", ModelState.LOADING: "badge-info",
                 ModelState.NOT_CHECKED: "badge-info"}.get(m.state, "badge-err")
@@ -302,18 +295,16 @@ class YoloPage(QWidget):
         missing = m.state in (ModelState.MISSING_WEIGHTS, ModelState.MISSING_LIBRARIES, ModelState.ERROR)
         if m.state == ModelState.READY:
             classes = ", ".join(m.info.class_names.values())
-            self.model_detail.setText(f"Device: {m.info.device_name} · classes: {classes} · "
-                                      f"{m.info.weights_path.name if m.info.weights_path else ''}")
+            self.model_detail.setText(f"YOLO11m-seg · {m.info.device_name} · class: {classes}")
         elif m.state == ModelState.LOADING:
             self.model_detail.setText("Importing PyTorch and loading the weights…")
         elif missing:
-            self.model_detail.setText({ModelState.MISSING_WEIGHTS: "Weights file not found — see the message on "
-                                       "the right or open Model settings.",
+            self.model_detail.setText({ModelState.MISSING_WEIGHTS: "Weights file not found — see Model settings.",
                                        ModelState.MISSING_LIBRARIES: "PyTorch / Ultralytics are not installed.",
                                        ModelState.ERROR: "The model could not be loaded."}[m.state])
         else:
-            self.model_detail.setText("Weights found — press Reload model to load them.")
-        self.step1.set_done(m.state == ModelState.READY)
+            self.model_detail.setText("Weights found — press Load model.")
+        self.model_detail.update()
         self.load_btn.setText("  Load model" if m.state != ModelState.READY else "  Reload model")
         self.missing_banner.set_text(m.message)
         self.missing_banner.setVisible(missing)
@@ -414,7 +405,7 @@ class YoloPage(QWidget):
             self.viewer.set_title("Input preview" if img is not None else "Segmentation")
         else:
             self.viewer.set_title(f"{mode} — prediction on {run.source_label.lower()}")
-        self.viewer.set_image(img, keep_view=True)
+        self.viewer.set_image(img)
         has_res = res is not None
         mask_ok = has_res and res.has_mask
         self.act_save_overlay.setEnabled(has_res)

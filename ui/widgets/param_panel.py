@@ -5,7 +5,7 @@ from typing import Any
 
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (QCheckBox, QComboBox, QDoubleSpinBox, QGridLayout, QHBoxLayout, QLabel,
-                               QSlider, QSpinBox, QWidget)
+                               QSizePolicy, QSlider, QSpinBox, QWidget)
 
 from core.operations import Param
 
@@ -32,7 +32,7 @@ class _NumberControl(QWidget):
             self.spin.setSingleStep(int(step))
         self.spin.setRange(p.minimum, p.maximum)
         self.spin.setSuffix(p.suffix)
-        self.spin.setFixedWidth(84)
+        self.spin.setFixedWidth(76)
         self.spin.setAlignment(Qt.AlignmentFlag.AlignRight)
         smax = p.maximum
         # very wide integer ranges (e.g. min area) use the spin box only
@@ -90,7 +90,7 @@ class ParamPanel(QWidget):
         self.grid = QGridLayout(self)
         self.grid.setContentsMargins(0, 0, 0, 0)
         self.grid.setHorizontalSpacing(10)
-        self.grid.setVerticalSpacing(10)
+        self.grid.setVerticalSpacing(7)
         self.controls: dict[str, tuple[Param, QWidget]] = {}
         self.params: tuple[Param, ...] = ()
 
@@ -105,25 +105,29 @@ class ParamPanel(QWidget):
             lbl.setWordWrap(True)
             self.grid.addWidget(lbl, 0, 0, 1, 2)
             return
+        self.grid.setColumnStretch(0, 0)
+        self.grid.setColumnStretch(1, 1)
         for row, p in enumerate(params):
             if p.kind == "bool":
                 w = QCheckBox(p.label)
                 w.setChecked(bool(p.default))
                 w.toggled.connect(self._emit)
-                self.grid.addWidget(w, row * 2, 0, 1, 2)
+                self.grid.addWidget(w, row, 0, 1, 2)
             else:
-                lbl = QLabel(p.label)
+                lbl = QLabel(p.label)               # compact: label and control on one row
                 lbl.setProperty("role", "key")
-                self.grid.addWidget(lbl, row * 2, 0, 1, 2)
+                self.grid.addWidget(lbl, row, 0)
                 if p.kind == "choice":
                     w = QComboBox()
                     w.addItems(list(p.choices))
                     w.setCurrentText(str(p.default))
                     w.currentTextChanged.connect(self._emit)
+                    w.setMinimumWidth(80)
+                    w.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
                 else:
                     w = _NumberControl(p)
                     w.changed.connect(self._emit)
-                self.grid.addWidget(w, row * 2 + 1, 0, 1, 2)
+                self.grid.addWidget(w, row, 1)
             if p.help:
                 w.setToolTip(p.help)
             self.controls[p.key] = (p, w)

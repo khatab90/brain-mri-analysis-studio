@@ -4,11 +4,11 @@ Logical (device-independent) window size = physical resolution / scale, minus th
 taskbar (48 px) and title bar (31 px). Qt lays out in logical pixels, so these sizes reproduce
 what a maximised window looks like at each resolution and scale factor.
 
-Checks on every visible widget of every page:
+Checks on every visible widget of every page (the app has fixed screens — nothing may scroll):
   * text clipped on buttons / non-wrapping labels / combo boxes
   * widgets cut off horizontally by an ancestor (never acceptable)
   * widgets cut off vertically without a scroll area that can reveal them
-  * horizontal scroll bars shown
+  * any scroll bar shown, and wrapped text cut off vertically
   * page minimum size larger than the space available (causes overlap)
 
 Usage: python tests/layout_audit.py [out_dir] [--pages a,b] [--sizes all|min]
@@ -107,21 +107,17 @@ def audit_page(page: QWidget, top: QWidget) -> list[str]:
                               f"{getattr(w, 'text', lambda: '')()[:30] if hasattr(w, 'text') else ''}")
         if vis.height() < w.height() - 2 and not _in_scroll(w):
             issues.append(f"{name} cut off vertically ({vis.height()}/{w.height()}px)")
-        if type(w).__name__ == "SidePanel" and w.widget() is not None:
-            needs_scroll = w.widget().height() > w.viewport().height() + 4
-            par = w.parentWidget()
-            kids = [c for c in par.findChildren(QWidget, options=Qt.FindChildOption.FindDirectChildrenOnly)
-                    if c.isVisible()] if par is not None else []
-            lay = par.layout() if par is not None else None
-            used = sum(c.height() for c in kids) + (lay.spacing() * max(0, len(kids) - 1) if lay else 0) + \
-                (lay.contentsMargins().top() + lay.contentsMargins().bottom() if lay else 0)
-            free = (par.height() - used) if par is not None else 0
-            if needs_scroll and free > 8 and w.maximumHeight() > w.height() + 8:
-                issues.append(f"side panel scrolls ({w.height()}px shown, content {w.widget().height()}px) "
-                              "although more space is allowed")
-        if isinstance(w, QAbstractScrollArea) and w.horizontalScrollBar().isVisible() and \
-                not type(w).__name__.endswith("View") and not hasattr(w, "zoom"):
-            issues.append(f"horizontal scroll bar visible on {name}")
+        if isinstance(w, QAbstractScrollArea):
+            # the application has no scrolling screens: any visible scroll bar is a defect
+            if w.verticalScrollBar().isVisible():
+                issues.append(f"vertical scroll bar visible on {name}")
+            if w.horizontalScrollBar().isVisible():
+                issues.append(f"horizontal scroll bar visible on {name}")
+        if isinstance(w, QLabel) and w.wordWrap() and w.text() and w.pixmap().isNull() and w.width() > 20:
+            need = w.heightForWidth(w.width())
+            if need > w.height() + 3:
+                issues.append(f"wrapped text cut off vertically: '{w.text().strip()[:40]}' needs {need}px "
+                              f"has {w.height()}px")
     # de-duplicate
     seen, out = set(), []
     for i in issues:

@@ -4,7 +4,7 @@ from __future__ import annotations
 from pathlib import Path
 
 import numpy as np
-from PySide6.QtCore import Qt
+from PySide6.QtCore import Qt, QTimer
 from PySide6.QtWidgets import (QFrame, QScrollArea, QSizePolicy, QComboBox, QFileDialog, QGridLayout, QHBoxLayout, QListWidget, QListWidgetItem,
                                QMessageBox, QStackedWidget, QVBoxLayout, QWidget)
 
@@ -88,22 +88,18 @@ class ComparisonPage(QWidget):
         pick.setFixedWidth(250)
         self.pick_list = QListWidget()
         self.pick_list.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.pick_list.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.pick_list.setTextElideMode(Qt.TextElideMode.ElideMiddle)
         self.pick_list.itemChanged.connect(self._pick_changed)
         pick.add(self.pick_list, 1)
-        pick.add(label("Tick results to include. Grid views are linked for zoom and pan.", "small", wrap=True))
+        pick.add(label("Tick the results to show in the grid.", "small", wrap=True))
         gl.addWidget(pick)
-        self.grid_scroll = QScrollArea()
-        self.grid_scroll.setWidgetResizable(True)
-        self.grid_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        self.grid_scroll.setFrameShape(QFrame.Shape.NoFrame)
         self.grid_holder = QWidget()
         self.grid_holder.setObjectName("Transparent")
         self.grid = QGridLayout(self.grid_holder)
-        self.grid.setContentsMargins(0, 0, 4, 0)
+        self.grid.setContentsMargins(0, 0, 0, 0)
         self.grid.setSpacing(8)
-        self.grid_scroll.setWidget(self.grid_holder)
-        gl.addWidget(self.grid_scroll, 1)
+        gl.addWidget(self.grid_holder, 1)
         self.stack.addWidget(gw)
         lay.addWidget(self.stack, 1)
 
@@ -125,6 +121,11 @@ class ComparisonPage(QWidget):
     def resizeEvent(self, event) -> None:  # noqa: N802
         super().resizeEvent(event)
         self.mode.adapt(max(150, self.width() - 420))
+        if self.stack.currentIndex() == 2:
+            size = (self.grid_holder.width(), self.grid_holder.height())
+            if size != getattr(self, "_grid_size", None):
+                self._grid_size = size
+                QTimer.singleShot(0, self._rebuild_grid)
 
     def _mode_changed(self, mode: str) -> None:
         idx = {"Side by side": 0, "Slider": 1, "Multi-stage grid": 2}[mode]
@@ -136,12 +137,12 @@ class ComparisonPage(QWidget):
             self._update_pair()
 
     def _collect(self) -> list[tuple[str, str, np.ndarray]]:
+        """Original, the latest result of each DIP stage, the working image and the AI outputs (bounded list)."""
         s = self.state
         items = s.stage_results()
-        seen = {id(img) for _, _, img in items}
-        for lbl, kind, img in s.all_history_results():
-            if id(img) not in seen:
-                items.append((f"History {lbl}", kind, img))
+        e = s.history.current_entry()
+        if e is not None and all(img is not e.output for _, _, img in items):
+            items.insert(1, (f"Working image — {e.label}", "dip", e.output))
         return items
 
     def refresh(self) -> None:
@@ -182,7 +183,7 @@ class ComparisonPage(QWidget):
                 viewer.set_image(None)
             else:
                 viewer.set_title(f"{it[0]}  ·  {KIND_TAG[it[1]]}")
-                viewer.set_image(it[2], keep_view=True)
+                viewer.set_image(it[2])
         self.slider.set_images(a[2] if a else None, b[2] if b else None,
                                a[0] if a else "", b[0] if b else "")
 
@@ -197,14 +198,20 @@ class ComparisonPage(QWidget):
             self.grid.addWidget(label("No results selected." if self.items else "Load an image first.", "muted"),
                                 0, 0, Qt.AlignmentFlag.AlignCenter)
             return
-        avail = max(200, self.grid_holder.width())
-        cols = max(1, min(3 if len(chosen) > 4 else 2, avail // 230, len(chosen)))
+        avail_w = max(200, self.grid_holder.width())
+        avail_h = max(150, self.grid_holder.height())
+        n = len(chosen)
+        # choose the column count that gives the largest tiles inside the fixed area
+        best, cols = 0, 1
+        for c in range(1, min(4, n) + 1):
+            r = -(-n // c)
+            side = min((avail_w - 8 * (c - 1)) / c, (avail_h - 8 * (r - 1)) / r)
+            if side > best:
+                best, cols = side, c
         viewers = []
-        rows = -(-len(chosen) // cols)
-        tile_h = max(190, (self.grid_scroll.viewport().height() - 8 * (rows - 1)) // rows)
         for i, (lbl, kind, img) in enumerate(chosen):
             v = ImageViewer(lbl, toolbar=False)
-            v.setMinimumHeight(tile_h)
+            v.setMinimumSize(100, 80)
             v.set_image(img, KIND_TAG[kind])
             self.grid.addWidget(v, i // cols, i % cols)
             viewers.append(v)

@@ -7,7 +7,7 @@ import numpy as np
 from PySide6.QtCore import Qt, QUrl
 from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QDialog, QFileDialog, QHBoxLayout,
-                               QHeaderView, QMenu, QMessageBox, QScrollArea, QSizePolicy, QTableWidget,
+                               QHeaderView, QMenu, QMessageBox, QSizePolicy, QTableWidget,
                                QTableWidgetItem, QTabWidget, QToolButton, QVBoxLayout, QWidget)
 
 from app.report_builder import IMAGE_CHOICES, build_report_data, segmentation_summary
@@ -25,22 +25,6 @@ from utils.file_manager import ensure_dir, read_image_unicode, safe_stem, save_i
 from utils.validators import FILE_DIALOG_FILTER
 
 
-class EnlargeDialog(QDialog):
-    def __init__(self, parent, title: str, img: np.ndarray) -> None:
-        super().__init__(parent)
-        self.setWindowTitle(title)
-        scr = parent.screen().availableGeometry() if parent.screen() else None
-        self.resize(min(1000, scr.width() - 100) if scr else 900, min(800, scr.height() - 100) if scr else 700)
-        lay = QVBoxLayout(self)
-        lay.setContentsMargins(10, 10, 10, 10)
-        v = ImageViewer(title)
-        v.set_image(img)
-        lay.addWidget(v, 1)
-        b = button("Close")
-        b.clicked.connect(self.accept)
-        lay.addWidget(b, 0, Qt.AlignmentFlag.AlignRight)
-
-
 class ResultsPage(QWidget):
     def __init__(self, state: AppState, navigate) -> None:
         super().__init__()
@@ -51,63 +35,65 @@ class ResultsPage(QWidget):
         root = QVBoxLayout(self)
         root.setContentsMargins(16, 12, 16, 12)
         root.setSpacing(6)
-        head = QHBoxLayout()
-        head.addWidget(label("Results & Evaluation", "h2"))
-        head.addStretch(1)
-        root.addLayout(head)
+        self.head = QHBoxLayout()
+        self.head.setSpacing(8)
+        self.head.addWidget(label("Results & Evaluation", "h2"))
+        self.head.addStretch(1)
+        root.addLayout(self.head)
         self.tabs = QTabWidget()
         self.tabs.setDocumentMode(True)
         root.addWidget(self.tabs, 1)
-        self.tabs.addTab(self._build_summary(), "Summary && Evaluation")
+        self.tabs.addTab(self._build_images(), "Images")
+        self.tabs.addTab(self._build_evaluation(), "Evaluation")
         self.compare = ComparisonPage(state, navigate)
         self.compare.layout().setContentsMargins(0, 10, 0, 0)
         self.tabs.addTab(self.compare, "Compare")
         self.tabs.addTab(self._build_history(), "History")
-        self.tabs.currentChanged.connect(lambda i: self.compare.refresh() if i == 1 else None)
+        self.tabs.currentChanged.connect(lambda i: self.compare.refresh() if i == 2 else None)
+        self._build_export_bar()
 
         for sig in (state.image_loaded, state.history_changed, state.segmentation_changed, state.working_changed):
             sig.connect(self.refresh)
         self.refresh()
 
     def show_tab(self, name: str) -> None:
-        self.tabs.setCurrentIndex({"summary": 0, "compare": 1, "history": 2}.get(name, 0))
+        self.tabs.setCurrentIndex({"summary": 0, "images": 0, "evaluation": 1, "compare": 2,
+                                   "history": 3}.get(name, 0))
 
     # ================= layout =================
-    def _build_summary(self) -> QWidget:
-        scroll = QScrollArea()
-        scroll.setWidgetResizable(True)
-        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        body = QWidget()
-        body.setObjectName("Transparent")
-        scroll.setWidget(body)
-        lay = QVBoxLayout(body)
-        lay.setContentsMargins(0, 10, 6, 6)
-        lay.setSpacing(12)
-
-        self.t_orig = ImageViewer("Original image", toolbar=False, placeholder="No image")
-        self.t_proc = ImageViewer("Processed image", toolbar=False, placeholder="No processing applied")
-        self.t_mask = ImageViewer("YOLO mask", toolbar=False, placeholder="No segmentation yet")
-        self.t_over = ImageViewer("Overlay", toolbar=False, placeholder="No segmentation yet")
+    def _build_images(self) -> QWidget:
+        w = QWidget()
+        w.setObjectName("Transparent")
+        lay = QVBoxLayout(w)
+        lay.setContentsMargins(0, 10, 0, 0)
+        lay.setSpacing(8)
+        self.t_orig = ImageViewer("Original image", placeholder="No image")
+        self.t_proc = ImageViewer("Processed image", placeholder="No processing applied")
+        self.t_mask = ImageViewer("YOLO mask", placeholder="No segmentation yet")
+        self.t_over = ImageViewer("Overlay", placeholder="No segmentation yet")
         self.tiles = [self.t_orig, self.t_proc, self.t_mask, self.t_over]
-        for t in self.tiles:
-            t.setFixedHeight(230)
-            t.view.setToolTip("Click to enlarge")
-            t.view.clicked.connect(lambda tt=t: self._enlarge(tt))
-        self.grid = FlowGrid(min_item_width=210, max_cols=4, spacing=10)
+        self.grid = FlowGrid(min_item_width=200, max_cols=4, spacing=10)
         self.grid.set_items(self.tiles)
-        lay.addWidget(self.grid)
-        lay.addWidget(label("Click an image to inspect it at a larger size.", "hint"))
+        lay.addWidget(self.grid, 1)
+        return w
 
-        cards = FlowGrid(min_item_width=360, max_cols=2, spacing=12)
+    def _build_evaluation(self) -> QWidget:
+        w = QWidget()
+        w.setObjectName("Transparent")
+        row = QHBoxLayout(w)
+        row.setContentsMargins(0, 10, 0, 0)
+        row.setSpacing(12)
         # --- analysis summary ---
         summ = Card("Analysis summary", icon_name="results", margins=12, spacing=6)
-        self.meas_table = KeyValueTable(key_width=150)
+        self.meas_table = KeyValueTable(key_width=130)
         summ.add(self.meas_table)
-        summ.add(label("Predicted Mask Area Percentage = predicted mask pixels ÷ image pixels × 100. It is not a "
-                       "tumour volume or a clinical measurement.", "hint", wrap=True))
+        self.area_note = label("Predicted Mask Area Percentage = mask pixels ÷ image pixels × 100 — not a tumour "
+                               "volume or clinical measurement.", "hint", wrap=True)
+        summ.add(self.area_note)
         summ.finish()
+        row.addWidget(summ, 1)
         # --- ground-truth evaluation ---
-        ev = Card("Ground-truth evaluation", icon_name="check", margins=12, spacing=7)
+        ev = Card("Ground-truth evaluation", icon_name="check", margins=12, spacing=6)
         self.gt_label = label("", "muted", wrap=True)
         ev.add(self.gt_label)
         grow = QHBoxLayout()
@@ -120,27 +106,30 @@ class ResultsPage(QWidget):
         ev.add_layout(grow)
         self.gt_resize = QCheckBox("Allow resizing a mask of a different size")
         ev.add(self.gt_resize)
-        ev.add(label("Predicted mask to evaluate", "key"))
+        prow = QHBoxLayout()
+        prow.addWidget(label("Prediction", "key"))
         self.pred_source = ElidedCombo()
         self.pred_source.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
         self.pred_source.currentIndexChanged.connect(lambda _i: self._update_mask_previews())
         self._pred_user_choice = ""
         self.pred_source.activated.connect(lambda _i: setattr(self, "_pred_user_choice",
                                                               self.pred_source.currentText()))
-        ev.add(self.pred_source)
+        prow.addWidget(self.pred_source, 1)
+        ev.add_layout(prow)
         self.mask_source = self.pred_source           # export of the binary mask uses the same choice
         prev = QHBoxLayout()
         prev.setSpacing(8)
-        self.v_pred = ImageViewer("Predicted mask", toolbar=False, placeholder="—")
-        self.v_gt = ImageViewer("Ground truth mask", toolbar=False, placeholder="Load a mask")
+        self.v_pred = ImageViewer("Predicted mask", placeholder="—")
+        self.v_gt = ImageViewer("Ground truth mask", placeholder="Load a mask")
         for v in (self.v_pred, self.v_gt):
-            v.setFixedHeight(150)
+            v.setMinimumHeight(70)
             prev.addWidget(v)
-        ev.add_layout(prev)
+        ev.add_layout(prev, 1)
         self.eval_btn = button("  Calculate Dice and IoU", "play", "primary")
         self.eval_btn.clicked.connect(self.compute_eval)
-        ev.add(self.eval_btn)
         scores = QHBoxLayout()
+        scores.setSpacing(16)
+        scores.addWidget(self.eval_btn, 0, Qt.AlignmentFlag.AlignVCenter)
         self.dice_value = label("—", "score")
         self.iou_value = label("—", "score")
         for name, val in (("Dice score", self.dice_value), ("IoU score", self.iou_value)):
@@ -151,25 +140,22 @@ class ResultsPage(QWidget):
             scores.addLayout(col)
         scores.addStretch(1)
         ev.add_layout(scores)
-        self.eval_table = KeyValueTable(key_width=120)
-        ev.add(self.eval_table)
+        self.eval_table = KeyValueTable(key_width=110)
+        self.eval_table.hide()                         # details go into one compact line below
         self.eval_note = label("", "hint", wrap=True)
         ev.add(self.eval_note)
-        ev.finish()
-        cards.set_items([summ, ev])
-        lay.addWidget(cards)
+        row.addWidget(ev, 1)
+        return w
 
-        # --- export bar ---
-        bar = QHBoxLayout()
-        bar.setSpacing(8)
+    def _build_export_bar(self) -> None:
         self.pdf_btn = button("  Generate PDF report", "pdf", "primary")
         self.pdf_btn.clicked.connect(self.export_pdf)
-        bar.addWidget(self.pdf_btn)
         self.export_tool = QToolButton()
-        self.export_tool.setText("Export images")
+        self.export_tool.setText("Export")
         set_icon(self.export_tool, "export")
         self.export_tool.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
         self.export_tool.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
+        self.export_tool.setToolTip("Save images (processed, mask, overlay, histogram, comparison)")
         menu = QMenu(self.export_tool)
         self.export_actions = {}
         for key, text in (("processed", "Processed image…"), ("mask", "Binary mask (selected prediction)…"),
@@ -179,11 +165,9 @@ class ResultsPage(QWidget):
                 menu.addSeparator()
             self.export_actions[key] = menu.addAction(text, lambda k=key: self.export(k))
         self.export_tool.setMenu(menu)
-        bar.addWidget(self.export_tool)
         self.report_tool = QToolButton()
-        self.report_tool.setText("Report contents")
         set_icon(self.report_tool, "layers")
-        self.report_tool.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
+        self.report_tool.setToolTip("Choose which images the PDF report contains")
         self.report_tool.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
         rmenu = QMenu(self.report_tool)
         self.include = {}
@@ -193,11 +177,9 @@ class ResultsPage(QWidget):
             a.setChecked(k not in ("stages", "colored"))
             self.include[k] = a
         self.report_tool.setMenu(rmenu)
-        bar.addWidget(self.report_tool)
-        bar.addStretch(1)
-        lay.addLayout(bar)
-        lay.addStretch(1)
-        return scroll
+        self.head.addWidget(self.export_tool)
+        self.head.addWidget(self.report_tool)
+        self.head.addWidget(self.pdf_btn)
 
     def _build_history(self) -> QWidget:
         w = QWidget()
@@ -213,11 +195,17 @@ class ResultsPage(QWidget):
         hh.setSectionResizeMode(2, QHeaderView.ResizeMode.Stretch)
         self.hist_table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         self.hist_table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
-        self.hist_table.setWordWrap(True)
+        self.hist_table.setWordWrap(False)
+        self.hist_table.setTextElideMode(Qt.TextElideMode.ElideRight)
+        self.hist_table.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.hist_table.cellDoubleClicked.connect(self._history_double)
+        self.hist_table.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         lay.addWidget(self.hist_table, 1)
-        lay.addWidget(label("Double-click a successful entry to make it the working image. Every operation is kept; "
-                            "nothing is overwritten.", "hint", wrap=True))
+        self.hist_note = label("", "hint", wrap=True)
+        lay.addWidget(self.hist_note)
+        lay.addWidget(label("Double-click a successful entry to make it the working image.", "hint", wrap=True))
+        from ui.widgets.responsive import on_resize
+        on_resize(self.hist_table, lambda _w: self.refresh() if self.isVisible() else None)
         return w
 
     # ================= refresh =================
@@ -225,11 +213,6 @@ class ResultsPage(QWidget):
         self.refresh()
         if self.tabs.currentIndex() == 1:
             self.compare.refresh()
-
-    def _enlarge(self, tile: ImageViewer) -> None:
-        img = self._tile_images.get(id(tile))
-        if img is not None:
-            EnlargeDialog(self, tile.title.text(), img).exec()
 
     def _binary_sources(self) -> list[tuple[str, np.ndarray]]:
         s = self.state
@@ -314,10 +297,13 @@ class ResultsPage(QWidget):
         if s.evaluation:
             self.dice_value.setText(s.evaluation["Dice coefficient"])
             self.iou_value.setText(s.evaluation["IoU (Jaccard index)"])
-            self.eval_table.set_data({k: v for k, v in s.evaluation.items()
+            ev = s.evaluation
+            self.eval_table.set_data({k: v for k, v in ev.items()
                                       if k in ("Prediction evaluated", "Precision", "Recall (sensitivity)",
                                                "TP / FP / FN (px)")})
-            self.eval_note.setText(s.evaluation_note)
+            self.eval_note.setText(f"Precision {ev['Precision']} · Recall {ev['Recall (sensitivity)']} · "
+                                   f"TP/FP/FN {ev['TP / FP / FN (px)']}")
+            self.eval_note.setToolTip(s.evaluation_note)
         else:
             self.dice_value.setText("—")
             self.iou_value.setText("—")
@@ -327,20 +313,24 @@ class ResultsPage(QWidget):
                                    "Press Calculate Dice and IoU.")
         self._update_mask_previews()
 
-        # history
-        h = s.history.entries
+        # history — latest entries that fit (the table never scrolls)
+        allh = s.history.entries
+        fit = max(1, (self.hist_table.height() - self.hist_table.horizontalHeader().height() - 4) //
+                  max(22, self.hist_table.verticalHeader().defaultSectionSize()))
+        h = allh[-fit:] if self.hist_table.height() > 60 else allh
+        self.hist_note.setText(f"Showing the latest {len(h)} of {len(allh)} operations." if len(h) < len(allh)
+                               else "Every operation is kept; nothing is overwritten.")
         self.hist_table.setRowCount(len(h))
         for r, e in enumerate(h):
             vals = [e.index + 1, e.op_name, e.params_text(), f"{e.exec_ms:.1f}",
                     e.status + (f" — {e.message}" if e.message else ""), f"{e.timestamp:%H:%M:%S}"]
             for c, v in enumerate(vals):
                 it = QTableWidgetItem(str(v))
-                if r == s.history.current:
+                if e.index == s.history.current:
                     f = it.font()
                     f.setBold(True)
                     it.setFont(f)
                 self.hist_table.setItem(r, c, it)
-        self.hist_table.resizeRowsToContents()
 
         self.export_actions["processed"].setEnabled(proc is not None)
         self.export_actions["mask"].setEnabled(bool(self._sources))
@@ -359,8 +349,10 @@ class ResultsPage(QWidget):
         self.v_gt.set_image(s.ground_truth.astype(np.uint8) * 255 if s.ground_truth is not None else None)
 
     def _history_double(self, row: int, _col: int) -> None:
-        if 0 <= row < len(self.state.history.entries) and self.state.history.entries[row].status == "success":
-            self.state.select_history(row)
+        item = self.hist_table.item(row, 0)
+        idx = int(item.text()) - 1 if item is not None else -1
+        if 0 <= idx < len(self.state.history.entries) and self.state.history.entries[idx].status == "success":
+            self.state.select_history(idx)
 
     # ================= ground truth =================
     def load_gt(self) -> None:

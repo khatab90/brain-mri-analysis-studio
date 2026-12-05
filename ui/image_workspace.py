@@ -25,12 +25,18 @@ class ImageWorkspacePage(QWidget):
         tl = QVBoxLayout()
         tl.setSpacing(1)
         tl.addWidget(label("Image Workspace", "h2"))
-        tl.addWidget(label("Drop an image on the viewer or browse. Wheel = zoom, drag = pan. "
-                           "The original is kept read-only.", "hint", wrap=True))
+        tl.addWidget(label("Drop an image on the viewer or browse. The original is kept read-only.", "hint",
+                           wrap=True))
         top.addLayout(tl, 1)
         b = button("  Browse…", "open", "primary")
         b.clicked.connect(self.open_dialog)
         top.addWidget(b, 0, Qt.AlignmentFlag.AlignBottom)
+        self.b_proc = button("  Process", "process", None, "Open the image-processing workspace")
+        self.b_proc.clicked.connect(lambda: self.navigate("processing"))
+        self.b_yolo = button("  Segment", "ai", None, "Run YOLO segmentation on this image")
+        self.b_yolo.clicked.connect(lambda: self.navigate("yolo"))
+        top.addWidget(self.b_proc, 0, Qt.AlignmentFlag.AlignBottom)
+        top.addWidget(self.b_yolo, 0, Qt.AlignmentFlag.AlignBottom)
         root.addLayout(top)
 
         exts = ", ".join(e.upper().lstrip(".") for e in SUPPORTED_EXTENSIONS)
@@ -38,7 +44,7 @@ class ImageWorkspacePage(QWidget):
         self.viewer.setMinimumSize(260, 170)
         self.viewer.view.files_dropped.connect(self._dropped)
 
-        side = SidePanel()
+        side = SidePanel(spacing=10)
         info = Card("Image information", icon_name="info", margins=12, spacing=6)
         self.info_table = KeyValueTable(key_width=96)
         info.add(self.info_table)
@@ -47,25 +53,12 @@ class ImageWorkspacePage(QWidget):
         side.add(info)
         hist = Card("Intensity histogram", icon_name="results", margins=12, spacing=6)
         self.hist = HistogramWidget(height=2.0)
-        self.hist.setMinimumHeight(150)
-        self.hist.setMaximumHeight(220)
-        hist.add(self.hist)
-        side.add(hist)
-        nxt = QHBoxLayout()
-        nxt.setSpacing(8)
-        self.b_proc = button("  Process", "process", "primary", "Open the image-processing workspace")
-        self.b_proc.clicked.connect(lambda: self.navigate("processing"))
-        self.b_yolo = button("  Segment", "ai", None, "Run YOLO segmentation on this image")
-        self.b_yolo.clicked.connect(lambda: self.navigate("yolo"))
-        nxt.addWidget(self.b_proc, 1)
-        nxt.addWidget(self.b_yolo, 1)
-        holder = QWidget()
-        holder.setObjectName("Transparent")
-        holder.setLayout(nxt)
-        side.add(holder)
-        side.finish()
+        self.hist.setMinimumHeight(90)
+        self.hist.setMaximumHeight(240)
+        hist.add(self.hist, 1)
+        side.add(hist, 1)
 
-        self.pane = ResponsivePane(self.viewer, side, breakpoint=760, side_min=280, side_max=360, ratio=0.30)
+        self.pane = ResponsivePane(self.viewer, side, breakpoint=600, side_min=280, side_max=360, ratio=0.30)
         root.addWidget(self.pane, 1)
 
         state.image_loaded.connect(self.refresh)
@@ -93,15 +86,13 @@ class ImageWorkspacePage(QWidget):
             return
         if self.viewer.view.has_image() is False or self.viewer.title.text() != "Original image":
             self.viewer.set_title("Original image")
-        self.viewer.set_image(img.array, keep_view=True)
+        self.viewer.set_image(img.array)
         a = img.array
         self.info_table.set_data({
             "File": img.name,
-            "Format": img.format,
+            "Format": f'{img.format} · {img.info()["File size"]} · {img.source_dtype}',
             "Dimensions": f"{img.width} × {img.height} px",
             "Channels": img.channel_description,
-            "File size": img.info()["File size"],
-            "Bit depth": img.source_dtype,
             "Intensity": f"{int(a.min())} – {int(a.max())}  (mean {float(a.mean()):.1f})",
             "Working image": self.state.working_label(),
         })

@@ -8,7 +8,8 @@ import numpy as np
 from PySide6.QtCore import QSize, Qt, QTimer
 from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QDialog, QGridLayout, QHBoxLayout,
                                QHeaderView, QListWidget, QListWidgetItem, QMessageBox, QProgressBar, QSizePolicy,
-                               QStackedWidget, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget)
+                               QStackedWidget, QTableWidget, QTableWidgetItem, QTabWidget, QToolButton, QVBoxLayout,
+                               QWidget)
 
 from app import theme
 from app.state import AppState
@@ -19,7 +20,7 @@ from core.operations import OPERATIONS, Operation, coerce_params
 from ui.widgets.common import KeyValueTable, Segmented, button, clear_layout, label, separator
 from ui.widgets.compare_slider import SliderCompare
 from ui.widgets.histogram_widget import HistogramWidget
-from ui.widgets.icons import icon
+from ui.widgets.icons import icon, set_icon
 from ui.widgets.image_viewer import ImageViewer, link_group, link_views
 from ui.widgets.param_panel import ParamPanel
 from ui.widgets.responsive import Collapsible, ElidedCombo, ElidedLabel, ResponsivePane, SidePanel, on_resize
@@ -98,10 +99,11 @@ class ProcessingPage(QWidget):
         body.addWidget(self.op_panel)
         self.center = self._build_center()
         self.controls = self._build_controls()
-        self.pane = ResponsivePane(self.center, self.controls, breakpoint=640, side_min=300, side_max=370,
+        self.pane = ResponsivePane(self.center, self.controls, breakpoint=640, side_min=310, side_max=380,
                                    ratio=0.34, stacked_height_ratio=0.48)
         body.addWidget(self.pane, 1)
         on_resize(self.center, lambda w: self.view_mode.adapt(max(120, w - 10)))
+        on_resize(self.comp_table, lambda _w: QTimer.singleShot(0, self._refill_components))
         root.addLayout(body, 1)
 
         state.image_loaded.connect(self._on_image_loaded)
@@ -141,6 +143,7 @@ class ProcessingPage(QWidget):
         self.op_list.setObjectName("OpList")
         self.op_list.setIconSize(QSize(14, 14))
         self.op_list.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.op_list.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self._entry_rows: dict[str, int] = {}
         for letter, cat, items in CATEGORIES:
             head = QListWidgetItem(f"{letter}.  {cat}")
@@ -200,19 +203,37 @@ class ProcessingPage(QWidget):
         return w
 
     def _build_controls(self) -> QWidget:
-        side = SidePanel(spacing=10)
-        self.op_combo = ElidedCombo()      # replaces the list on narrow windows
+        """Right panel: tabs "Operation" (controls) and "Result" (details). Nothing scrolls."""
+        self.controls_tabs = QTabWidget()
+        self.controls_tabs.setDocumentMode(True)
+
+        # ---------- Operation tab ----------
+        op = QWidget()
+        op.setObjectName("Transparent")
+        ol = QVBoxLayout(op)
+        ol.setContentsMargins(0, 8, 0, 0)
+        ol.setSpacing(8)
+        self.op_combo = ElidedCombo()      # replaces the list when it does not fit
         for letter, cat, items in CATEGORIES:
             for eid, name in items:
                 self.op_combo.addItem(f"{letter}. {name}", eid)
         self.op_combo.activated.connect(lambda i: self.select_entry(self.op_combo.itemData(i)))
         self.op_combo.hide()
-        side.add(self.op_combo)
-
-        self.op_title = label("", "h2", wrap=True)
-        side.add(self.op_title)
+        ol.addWidget(self.op_combo)
+        trow = QHBoxLayout()
+        trow.setSpacing(6)
+        self.op_title = ElidedLabel("", "h2")
+        trow.addWidget(self.op_title, 1)
+        self.learn_btn = QToolButton()
+        set_icon(self.learn_btn, "learn")
+        self.learn_btn.setText(" Learn")
+        self.learn_btn.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
+        self.learn_btn.setToolTip("Theory, formula and parameter effects")
+        self.learn_btn.clicked.connect(self.show_learn)
+        trow.addWidget(self.learn_btn)
+        ol.addLayout(trow)
         self.op_help = label("", "muted", wrap=True)
-        side.add(self.op_help)
+        ol.addWidget(self.op_help)
         self.morph_row = QWidget()
         self.morph_row.setObjectName("Transparent")
         mr = QHBoxLayout(self.morph_row)
@@ -223,26 +244,18 @@ class ProcessingPage(QWidget):
         self.morph_selector.setCurrentText("Opening")
         self.morph_selector.currentTextChanged.connect(lambda n: self.select_operation(n.lower()))
         mr.addWidget(self.morph_selector, 1)
-        side.add(self.morph_row)
-
+        ol.addWidget(self.morph_row)
         self.params = ParamPanel()
         self.params.changed.connect(self._params_changed)
-        side.add(self.params)
+        ol.addWidget(self.params)
         self.compare_btn = button("  Compare all three filters", "grid", tooltip="Gaussian vs. median vs. bilateral")
         self.compare_btn.clicked.connect(self.compare_filters)
-        side.add(self.compare_btn)
-        side.add(separator())
-
-        # pinned action bar (always visible below the scrolling controls)
-        self.action_bar = QWidget()
-        self.action_bar.setObjectName("Transparent")
-        ab = QVBoxLayout(self.action_bar)
-        ab.setContentsMargins(0, 8, 6, 0)
-        ab.setSpacing(6)
+        ol.addWidget(self.compare_btn)
+        ol.addStretch(1)
         self.live_cb = QCheckBox("Live preview while adjusting")
         self.live_cb.setChecked(bool(self.state.settings.get("live_preview")))
         self.live_cb.toggled.connect(lambda v: self.state.settings.set("live_preview", v))
-        ab.addWidget(self.live_cb)
+        ol.addWidget(self.live_cb)
         brow = QHBoxLayout()
         brow.setSpacing(8)
         self.apply_btn = button("  Apply", "play", "primary", "Run on the working image and add it to the history")
@@ -252,67 +265,83 @@ class ProcessingPage(QWidget):
         self.reset_params_btn.clicked.connect(self.params.reset)
         brow.addWidget(self.apply_btn, 2)
         brow.addWidget(self.reset_params_btn, 1)
-        ab.addLayout(brow)
+        ol.addLayout(brow)
         self.busy = QProgressBar()
         self.busy.setRange(0, 0)
         self.busy.setFixedHeight(6)
         self.busy.hide()
-        ab.addWidget(self.busy)
-        self.status = label("", "hint", wrap=True)
-        ab.addWidget(self.status)
+        ol.addWidget(self.busy)
+        self.status = ElidedLabel("", "hint")         # one line; full text in the tooltip
+        ol.addWidget(self.status)
+        self.controls_tabs.addTab(op, "Operation")
 
-        self.result_section = Collapsible("Result details", expanded=True)
+        # ---------- Result tab ----------
+        res = QWidget()
+        res.setObjectName("Transparent")
+        rl = QVBoxLayout(res)
+        rl.setContentsMargins(0, 8, 0, 0)
+        rl.setSpacing(8)
         self.result_state = label("", "badge-info")
         srow = QHBoxLayout()
         srow.addWidget(self.result_state)
         srow.addStretch(1)
-        self.result_section.add_layout(srow)
+        rl.addLayout(srow)
         self.result_table = KeyValueTable(key_width=110)
-        self.result_section.add(self.result_table)
+        rl.addWidget(self.result_table)
         self.result_notes = label("", "hint", wrap=True)
-        self.result_section.add(self.result_notes)
+        rl.addWidget(self.result_notes)
+        self.comp_info = label("", "hint", wrap=True)
+        rl.addWidget(self.comp_info)
         self.comp_table = QTableWidget(0, 4)
         self.comp_table.setHorizontalHeaderLabels(["#", "Area (px)", "Box x, y, w × h", "Centroid"])
         self.comp_table.verticalHeader().hide()
         self.comp_table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
         self.comp_table.horizontalHeader().setMinimumSectionSize(24)
         self.comp_table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
-        self.comp_table.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
-        self.comp_table.setMinimumHeight(150)
-        self.result_section.add(self.comp_table)
-        side.add(self.result_section)
+        self.comp_table.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Expanding)
+        self.comp_table.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.comp_table.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.comp_table.setMinimumHeight(60)
+        rl.addWidget(self.comp_table, 1)
+        rl.addStretch(0)
+        self.controls_tabs.addTab(res, "Result")
+        # compatibility attributes used elsewhere
+        self.controls_scroll = SidePanel()
+        self.learn_layout = QVBoxLayout()
+        return self.controls_tabs
 
-        self.learn_section = Collapsible("Learn more — theory and formula", expanded=False)
-        self.learn_body = QWidget()
-        self.learn_body.setObjectName("Transparent")
-        self.learn_layout = QVBoxLayout(self.learn_body)
-        self.learn_layout.setContentsMargins(0, 0, 0, 0)
-        self.learn_layout.setSpacing(5)
-        self.learn_section.add(self.learn_body)
-        side.add(self.learn_section)
-        side.finish()
-        holder = QWidget()
-        holder.setObjectName("Transparent")
-        hl = QVBoxLayout(holder)
-        hl.setContentsMargins(0, 0, 0, 0)
-        hl.setSpacing(0)
-        hl.addWidget(side, 100)          # takes the space first (capped at its content height)
-        hl.addWidget(self.action_bar)
-        hl.addStretch(1)
-        self.controls_scroll = side
-        self.result_section.toggled.connect(lambda _on: QTimer.singleShot(0, side.fit_content))
-        self.learn_section.toggled.connect(lambda _on: QTimer.singleShot(0, side.fit_content))
-        return holder
+    def _set_status(self, text: str) -> None:
+        self.status.setText(text)
+        self.status.update()
+
+    def show_learn(self) -> None:
+        e = explanation_for(self.op_id)
+        if e is not None:
+            LearnDialog(self, e).exec()
 
     # ================= responsive behaviour =================
     def resizeEvent(self, event) -> None:  # noqa: N802
         super().resizeEvent(event)
-        narrow = self.width() < 980
-        self.op_panel.setVisible(not narrow)
-        self.op_combo.setVisible(narrow)
+        list_fits = self.width() >= 980 and self._op_list_height() <= self.height() - 70
+        self.op_panel.setVisible(list_fits)
+        self.op_combo.setVisible(not list_fits)
+        self.op_help.setVisible(self.height() >= 560)
         # the histogram is collapsed automatically on short windows (user can re-open it)
         if not getattr(self, "_hist_user_set", False):
             self.hist_section.set_expanded(self.height() >= 600)
+
+    def _op_list_height(self) -> int:
+        rh = max(22, self.op_list.sizeHintForRow(0))
+        return rh * self.op_list.count() + 8
+
+    def _refill_components(self) -> None:
+        if self.op_id == "connected_components" and getattr(self, "_comps", None) is not None:
+            self._update_views()
+
+    def _comp_rows_fitting(self) -> int:
+        h = self.comp_table.height() - self.comp_table.horizontalHeader().height() - 4
+        rh = max(20, self.comp_table.verticalHeader().defaultSectionSize())
+        return max(1, h // rh)
 
     # ================= operation selection =================
     def _entry_clicked(self, cur: QListWidgetItem, _prev) -> None:
@@ -353,7 +382,9 @@ class ProcessingPage(QWidget):
             self.op_combo.setCurrentIndex(idx)
         op = OPERATIONS[op_id]
         self.op_title.setText(ENTRY_NAMES.get(eid, op.name))
+        self.op_title.update()
         self.op_help.setText(SHORT_HELP.get(eid, op.short))
+        self.op_title.setToolTip(SHORT_HELP.get(eid, op.short))
         self.morph_row.setVisible(op_id in MORPH_OPS)
         self.compare_btn.setVisible(op.stage == "noise")
         self.params.set_params(op.params)
@@ -361,30 +392,16 @@ class ProcessingPage(QWidget):
         self.reset_params_btn.setEnabled(bool(op.params))
         self.live_cb.setVisible(bool(op.params))
         self.comp_table.setVisible(op_id == "connected_components")
+        self.comp_info.setVisible(op_id == "connected_components")
         self.preview = None
         self._fill_education(op_id)
         self._update_views()
-        QTimer.singleShot(0, self.controls_scroll.fit_content)
         if self.live_cb.isChecked() and self.state.has_image:
             self._preview_timer.start()
 
     # ================= education =================
-    def _fill_education(self, op_id: str) -> None:
-        clear_layout(self.learn_layout)
-        e = explanation_for(op_id)
-        if e is None:
-            return
-
-        def section(title: str, text: str, role: str = "muted") -> None:
-            self.learn_layout.addWidget(label(title, "h3"))
-            self.learn_layout.addWidget(label(text, role, wrap=True, selectable=True))
-
-        section("Definition", e.definition)
-        section("Mathematical concept", e.formula, "formula")
-        section("Why it is used", e.why)
-        section("How it affects the image", e.effect)
-        section("Parameters", "\n".join(f"• {k}: {v}" for k, v in e.parameters))
-        section("Expected output", e.expected)
+    def _fill_education(self, op_id: str) -> None:  # noqa: ARG002 — shown in LearnDialog on demand
+        return
 
     # ================= processing =================
     def _input_image(self) -> np.ndarray | None:
@@ -414,7 +431,7 @@ class ProcessingPage(QWidget):
         def failed(msg, _tb):
             if req == self._preview_req:
                 self.preview = None
-                self.status.setText(f"Preview failed: {msg}")
+                self._set_status(f"Preview failed: {msg}")
 
         run_async(_run_op, op, img, params, on_done=done, on_error=failed, pool=processing_pool())
 
@@ -423,7 +440,7 @@ class ProcessingPage(QWidget):
             return
         img = self._input_image()
         if img is None:
-            self.status.setText("Open an MRI image first (Dashboard or Image Workspace).")
+            self._set_status("Open an MRI image first (Dashboard or Image Workspace).")
             return
         op = OPERATIONS[self.op_id]
         params = coerce_params(op, self.params.values())
@@ -438,15 +455,15 @@ class ProcessingPage(QWidget):
                                  info=dict(res.info), notes=list(res.notes), extra=dict(res.extra))
             self.preview = None
             self.state.add_history(entry)
-            self.status.setText(f"{op.name} applied in {exec_ms:.1f} ms — it is now the working image. "
-                                "Next: another operation, or YOLO Segmentation.")
+            self._set_status(f"{op.name} applied in {exec_ms:.1f} ms — now the working image "
+                                "(details in the Result tab).")
             self.state.status_message.emit(f"{op.name} applied in {exec_ms:.1f} ms", 5000)
 
         def failed(msg, tb):
             self._set_busy(False)
             entry = HistoryEntry(0, op.id, op.name, op.stage, params, input_ref, None, 0.0, "error", msg)
             self.state.add_history(entry)
-            self.status.setText(f"{op.name} failed: {msg}")
+            self._set_status(f"{op.name} failed: {msg}")
             QMessageBox.warning(self, f"{op.name} failed", msg)
 
         run_async(_run_op, op, img, params, on_done=done, on_error=failed, pool=processing_pool())
@@ -499,7 +516,7 @@ class ProcessingPage(QWidget):
         self.preview = None
         self.apply_btn.setEnabled(self.state.has_image)
         self.apply_btn.setToolTip("" if self.state.has_image else "Open an MRI image first")
-        self.status.setText("" if self.state.has_image else "Open an MRI image to start (Dashboard → Open MRI Image).")
+        self._set_status("" if self.state.has_image else "Open an MRI image to start (Dashboard → Open MRI Image).")
         self._refresh_history()
         self._update_views(reset_view=True)
 
@@ -562,7 +579,6 @@ class ProcessingPage(QWidget):
             self.result_notes.setText("")
             self.comp_table.setRowCount(0)
             return
-        QTimer.singleShot(0, self.controls_scroll.fit_content)
         self.result_state.setText(status)
         out = res.image
         data = {"Output size": f"{out.shape[1]} × {out.shape[0]} px",
@@ -572,8 +588,13 @@ class ProcessingPage(QWidget):
         self.result_notes.setText("\n".join(f"• {n}" for n in res.notes))
         comps = res.extra.get("components")
         if comps is not None and self.op_id == "connected_components":
-            self.comp_table.setRowCount(len(comps))
-            for r, c in enumerate(comps):
+            self._comps = comps
+            rows = self._comp_rows_fitting()
+            shown = comps[:rows]
+            self.comp_info.setText(f"Largest {len(shown)} of {len(comps)} regions (sorted by area)."
+                                   if len(comps) > len(shown) else f"{len(comps)} region(s).")
+            self.comp_table.setRowCount(len(shown))
+            for r, c in enumerate(shown):
                 vals = [c["display_id"], c["area"], f"{c['x']}, {c['y']}, {c['w']} × {c['h']}",
                         f"({c['cx']:.0f}, {c['cy']:.0f})"]
                 for col, v in enumerate(vals):
@@ -599,7 +620,7 @@ class ProcessingPage(QWidget):
     def compare_filters(self) -> None:
         img = self._input_image()
         if img is None:
-            self.status.setText("Open an MRI image first.")
+            self._set_status("Open an MRI image first.")
             return
         self.op_params[self.op_id] = self.params.values()
         ops = [OPERATIONS[k] for k in ("gaussian", "median", "bilateral")]
@@ -644,9 +665,39 @@ class FilterCompareDialog(QDialog):
             views.append(v)
         link_group([v.view for v in views])
         lay.addLayout(grid, 1)
-        lay.addWidget(label("Zoom and pan are linked. Bilateral and median keep edges; Gaussian smooths everything "
-                            "equally. Nothing here is added to the history — choose a filter and press Apply.",
-                            "hint", wrap=True))
+        lay.addWidget(label("Bilateral and median keep edges; Gaussian smooths everything equally. Nothing here is "
+                            "added to the history — choose a filter and press Apply.", "hint", wrap=True))
+        close = button("Close")
+        close.clicked.connect(self.accept)
+        lay.addWidget(close, 0, Qt.AlignmentFlag.AlignRight)
+
+
+class LearnDialog(QDialog):
+    """Educational content, one short tab per section (no scrolling)."""
+
+    def __init__(self, parent, e) -> None:
+        super().__init__(parent)
+        self.setWindowTitle(f"Learn — {e.name}")
+        self.resize(640, 400)
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(16, 14, 16, 14)
+        lay.setSpacing(10)
+        lay.addWidget(label(e.name, "h2", wrap=True))
+        tabs = QTabWidget()
+        tabs.setDocumentMode(True)
+        sections = [("Definition", e.definition, "muted"), ("Formula", e.formula, "formula"),
+                    ("Why it is used", e.why + "\n\n" + e.effect, "muted"),
+                    ("Parameters", "\n".join(f"• {k}: {v}" for k, v in e.parameters), "muted"),
+                    ("Expected output", e.expected, "muted")]
+        for title, text, role in sections:
+            w = QWidget()
+            w.setObjectName("Transparent")
+            wl = QVBoxLayout(w)
+            wl.setContentsMargins(4, 12, 4, 4)
+            wl.addWidget(label(text, role, wrap=True, selectable=True))
+            wl.addStretch(1)
+            tabs.addTab(w, title)
+        lay.addWidget(tabs, 1)
         close = button("Close")
         close.clicked.connect(self.accept)
         lay.addWidget(close, 0, Qt.AlignmentFlag.AlignRight)

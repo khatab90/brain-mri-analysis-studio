@@ -68,3 +68,21 @@ Image loading (all formats, drag & drop) · read-only original · zoom/pan · al
 - Headless Qt on Windows has no font database of its own. The CI points it at `C:\Windows\Fonts` (`QT_QPA_FONTDIR`); without that, text measures about twice as wide as on a real desktop.
 - Windows does not offer 150 % scaling for 1280×720 or 1366×768. These were not part of the matrix. The app's minimum (800 × 480 logical) still works through scrolling and stacking.
 - Very long result names are elided (full text in tooltips) rather than wrapped in a few compact places (viewer titles, metric captions, comparison list).
+
+
+## 6. Follow-up (user feedback): fixed screens, no zoom
+
+Requested after the first Windows test: no image zoom, and no scrolling anywhere.
+
+| Change | Detail |
+|---|---|
+| Image viewer | Rewritten as a fixed display: the image always fits its frame (aspect ratio kept). No mouse-wheel zoom, no zoom buttons, no panning, no scroll bars. Click-to-enlarge removed too |
+| No scroll areas | All page-level scroll areas removed (Dashboard, Image Workspace, Processing, YOLO, Results, Settings, Compare grid) |
+| Dashboard | Secondary text and the recent-files list hide on short windows; workflow tiles stay on one row |
+| Image Workspace | Process / Segment moved to the top bar; compact 6-row info card; histogram height adapts |
+| Processing | Right panel = tabs **Operation** / **Result**. Parameters are one row each. "Learn" opens the theory in a small window with one tab per section. The operation list becomes a dropdown when it would not fit. The component table shows the largest regions that fit |
+| YOLO | Model status in the page header; steps **1 Input · 2 Settings · 3 Run**; settings are inline rows (no collapsible) |
+| Results | Tabs **Images · Evaluation · Compare · History**; export buttons in the header; Calculate and the Dice/IoU scores share one row; History shows the latest entries that fit |
+| Settings | Two cards side by side; version and licence on one line |
+
+Tests: the layout audit now treats **any visible scroll bar** and any **vertically cut wrapped text** as an error. Result: 0 issues at 10 resolution/scaling combinations and at the 800 × 480 minimum window. A new test checks that no page contains a scroll area and that the mouse wheel does not change the image. 58 automated tests pass.

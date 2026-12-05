@@ -90,7 +90,7 @@ def test_comparison_and_results_pages(gui):
     win, state, _ = gui
     win.navigate("comparison", animate=False)          # redirected to Results & Evaluation → Compare tab
     assert win.stack.currentWidget() is win.pages["results"]
-    assert win.pages["results"].tabs.currentIndex() == 1
+    assert win.pages["results"].tabs.currentIndex() == 2
     comp = win.pages["results"].compare
     labels = [l for l, _, _ in comp.items]
     assert labels[0] == "Original MRI" and any("Thresholded" in l for l in labels)
@@ -212,8 +212,8 @@ def _diag(win, page) -> str:
              f"page={page.width()}x{page.height()}"]
     for sp in page.findChildren(SidePanel):
         if sp.isVisible():
-            parts.append(f"SidePanel w={sp.width()} vp={sp.viewport().width()} body={sp.widget().width()} "
-                         f"bodyMin={sp.widget().minimumSizeHint().width()}")
+            parts.append(f"SidePanel {sp.width()}x{sp.height()} min={sp.minimumSizeHint().width()}x"
+                         f"{sp.minimumSizeHint().height()}")
     from PySide6.QtWidgets import QWidget
     big = sorted(((c.minimumSizeHint().width(), c.minimumWidth(), type(c).__name__,
                    (c.text()[:25] if hasattr(c, "text") and callable(c.text) else ""), c.font().family(),
@@ -247,8 +247,9 @@ def test_responsive_behaviour(gui):
     assert proc.op_combo.isVisibleTo(proc) and not proc.op_panel.isVisibleTo(proc)
     assert proc.apply_btn.isVisibleTo(proc)
     win.navigate("image", animate=False)
-    _resize(win, 800, 480)                             # minimum window: side panel moves below the image
-    assert win.pages["image"].pane.is_stacked()
+    _resize(win, 800, 480)                             # minimum window: still side by side, panel at minimum width
+    pane = win.pages["image"].pane
+    assert not pane.is_stacked() and pane.side.width() <= 300
     win.resize(1500, 920)
     wait(100)
 
@@ -268,3 +269,28 @@ def test_layout_audit_zero_issues(gui):
             assert not issues, f"{w}x{h}@{int(sc * 100)} {key}: {issues[:3]} || {_diag(win, win.pages[key])}"
     win.resize(1500, 920)
     wait(100)
+
+
+def test_fixed_screens_no_scrolling_no_zoom(gui):
+    """The user asked for fixed screens: no scroll areas on any page and no image zoom."""
+    win, state, _ = gui
+    from PySide6.QtCore import QPoint, QPointF, Qt
+    from PySide6.QtGui import QWheelEvent
+    from PySide6.QtWidgets import QApplication, QScrollArea
+    from ui.widgets.image_viewer import ImageView
+    for key, page in win.pages.items():
+        win.navigate(key, animate=False)
+        wait(100)
+        scrolls = [w for w in page.findChildren(QScrollArea) if w.isVisibleTo(page)]
+        assert not scrolls, f"{key} has a scroll area"
+    win.navigate("image", animate=False)
+    wait(100)
+    view = win.pages["image"].viewer.view
+    assert isinstance(view, ImageView) and view.has_image()
+    before = view.target_rect()
+    ev = QWheelEvent(QPointF(20, 20), QPointF(20, 20), QPoint(0, 0), QPoint(0, 240), Qt.MouseButton.NoButton,
+                     Qt.KeyboardModifier.NoModifier, Qt.ScrollPhase.NoScrollPhase, False)
+    QApplication.sendEvent(view, ev)
+    wait(50)
+    assert view.target_rect() == before                 # the wheel does not zoom
+    assert not win.pages["image"].viewer.tool_buttons    # no zoom buttons

@@ -92,8 +92,8 @@ class Card(QFrame):
         if w is not None:
             self.body.addWidget(w, stretch)
 
-    def add_layout(self, lay) -> None:
-        self.body.addLayout(lay)
+    def add_layout(self, lay, stretch: int = 0) -> None:
+        self.body.addLayout(lay, stretch)
 
     def finish(self) -> None:
         """Keep content top-aligned when the card is taller than its content."""
