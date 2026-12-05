@@ -22,7 +22,7 @@ from ui.widgets.histogram_widget import HistogramWidget
 from ui.widgets.icons import icon
 from ui.widgets.image_viewer import ImageViewer, link_group, link_views
 from ui.widgets.param_panel import ParamPanel
-from ui.widgets.responsive import Collapsible, ElidedLabel, ResponsivePane, SidePanel, on_resize
+from ui.widgets.responsive import Collapsible, ElidedCombo, ElidedLabel, ResponsivePane, SidePanel, on_resize
 from workers.processing_worker import processing_pool, run_async
 
 MORPH_OPS = ("erosion", "dilation", "opening", "closing")
@@ -118,7 +118,7 @@ class ProcessingPage(QWidget):
         top.addWidget(title)
         top.addStretch(1)
         top.addWidget(label("Working image:", "key"))
-        self.history_combo = QComboBox()
+        self.history_combo = ElidedCombo()
         self.history_combo.setMinimumWidth(150)
         self.history_combo.setMaximumWidth(320)
         self.history_combo.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
@@ -201,7 +201,7 @@ class ProcessingPage(QWidget):
 
     def _build_controls(self) -> QWidget:
         side = SidePanel(spacing=10)
-        self.op_combo = QComboBox()        # replaces the list on narrow windows
+        self.op_combo = ElidedCombo()      # replaces the list on narrow windows
         for letter, cat, items in CATEGORIES:
             for eid, name in items:
                 self.op_combo.addItem(f"{letter}. {name}", eid)
@@ -475,7 +475,10 @@ class ProcessingPage(QWidget):
         self.history_combo.addItem("Original image", -1)
         for e in h.entries:
             if e.status == "success":
-                self.history_combo.addItem(f"#{e.index + 1}  {e.op_name}  ({e.exec_ms:.1f} ms)", e.index)
+                self.history_combo.addItem(f"#{e.index + 1}  {e.op_name}", e.index)
+                self.history_combo.setItemData(self.history_combo.count() - 1,
+                                               f"{e.op_name} · {e.params_text()} · {e.exec_ms:.1f} ms",
+                                               Qt.ItemDataRole.ToolTipRole)
             else:
                 self.history_combo.addItem(f"#{e.index + 1}  {e.op_name} — failed", None)
                 self.history_combo.model().item(self.history_combo.count() - 1).setEnabled(False)

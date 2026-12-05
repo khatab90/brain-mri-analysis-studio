@@ -12,6 +12,7 @@ from app.state import AppState
 from core.compose import compose_grid
 from ui.widgets.common import Card, Segmented, button, clear_layout, label
 from ui.widgets.compare_slider import SliderCompare
+from ui.widgets.responsive import ElidedCombo
 from ui.widgets.image_viewer import ImageViewer, link_group, link_views
 from utils.file_manager import safe_stem, save_image, timestamp
 
@@ -47,13 +48,13 @@ class ComparisonPage(QWidget):
         srow = QHBoxLayout(self.selectors)
         srow.setContentsMargins(0, 0, 0, 0)
         srow.addWidget(label("A:", "key"))
-        self.combo_a = QComboBox()
+        self.combo_a = ElidedCombo()
         self.combo_a.setMinimumWidth(120)
         self.combo_a.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
         srow.addWidget(self.combo_a, 1)
         srow.addSpacing(10)
         srow.addWidget(label("B:", "key"))
-        self.combo_b = QComboBox()
+        self.combo_b = ElidedCombo()
         self.combo_b.setMinimumWidth(120)
         self.combo_b.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
         srow.addWidget(self.combo_b, 1)

@@ -96,7 +96,7 @@ def audit_page(page: QWidget, top: QWidget) -> list[str]:
             if w.minimumSizeHint().width() > w.width() + 3:
                 issues.append(f"wrapped label has an unbreakable word wider than the label: "
                               f"'{w.text().strip()[:40]}' needs {w.minimumSizeHint().width()}px has {w.width()}px")
-        elif isinstance(w, QComboBox) and w.currentText():
+        elif isinstance(w, QComboBox) and type(w).__name__ != "ElidedCombo" and w.currentText():
             if _text_width(w, w.currentText()) + 34 > w.width() + 3:
                 issues.append(f"combo text clipped: '{w.currentText()[:40]}' ({w.width()}px)")
         # --- cut off by ancestors ---

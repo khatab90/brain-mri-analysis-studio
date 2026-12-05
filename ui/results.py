@@ -20,7 +20,7 @@ from ui.comparison import ComparisonPage
 from ui.widgets.common import Card, KeyValueTable, button, label
 from ui.widgets.icons import set_icon
 from ui.widgets.image_viewer import ImageViewer
-from ui.widgets.responsive import FlowGrid
+from ui.widgets.responsive import ElidedCombo, FlowGrid
 from utils.file_manager import ensure_dir, read_image_unicode, safe_stem, save_image, timestamp
 from utils.validators import FILE_DIALOG_FILTER
 
@@ -121,7 +121,7 @@ class ResultsPage(QWidget):
         self.gt_resize = QCheckBox("Allow resizing a mask of a different size")
         ev.add(self.gt_resize)
         ev.add(label("Predicted mask to evaluate", "key"))
-        self.pred_source = QComboBox()
+        self.pred_source = ElidedCombo()
         self.pred_source.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
         self.pred_source.currentIndexChanged.connect(lambda _i: self._update_mask_previews())
         self._pred_user_choice = ""

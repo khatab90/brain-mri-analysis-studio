@@ -194,33 +194,51 @@ def test_six_sections_and_categories(gui):
     assert proc.op_id in ("erosion", "dilation", "opening", "closing") and proc.morph_row.isVisibleTo(proc)
 
 
+def _resize(win, w, h):
+    from PySide6.QtWidgets import QApplication
+    win.resize(w, h)
+    wait_until(lambda: (win.width(), win.height()) == (w, h), 5)
+    for _ in range(3):
+        QApplication.sendPostedEvents()
+        wait(150)
+
+
+def _diag(win, page) -> str:
+    from PySide6.QtGui import QGuiApplication
+    from ui.widgets.responsive import SidePanel
+    scr = QGuiApplication.primaryScreen()
+    parts = [f"platform={QGuiApplication.platformName()} screen={scr.geometry().getRect() if scr else None} "
+             f"dpr={scr.devicePixelRatio() if scr else None} window={win.width()}x{win.height()} "
+             f"page={page.width()}x{page.height()}"]
+    for sp in page.findChildren(SidePanel):
+        if sp.isVisible():
+            parts.append(f"SidePanel w={sp.width()} vp={sp.viewport().width()} body={sp.widget().width()} "
+                         f"bodyMin={sp.widget().minimumSizeHint().width()}")
+    return " | ".join(parts)
+
+
 def test_responsive_behaviour(gui):
     win, state, _ = gui
     from tests.layout_audit import logical_size
     win.showNormal()
-    win.resize(*logical_size(1920, 1080, 1.0))
     win.navigate("results", animate=False)
-    wait(200)
+    _resize(win, *logical_size(1920, 1080, 1.0))
     assert not win.nav.is_compact()
     assert win.pages["results"].grid.columns() == 4
-    win.resize(*logical_size(1280, 720, 1.25))        # 1024 × 497 logical
-    wait(200)
+    _resize(win, *logical_size(1280, 720, 1.25))       # 1024 × 497 logical
     assert win.nav.is_compact()
     win.navigate("results", animate=False)
     win.pages["results"].show_tab("summary")
-    win.resize(800, 480)
-    wait(200)
-    assert win.pages["results"].grid.columns() <= 3     # fewer columns on narrow windows
-    win.resize(*logical_size(1280, 720, 1.25))
-    wait(200)
+    _resize(win, 800, 480)
+    assert win.pages["results"].grid.columns() <= 3, _diag(win, win.pages["results"])
+    _resize(win, *logical_size(1280, 720, 1.25))
     win.navigate("processing", animate=False)
-    wait(200)
+    wait(300)
     proc = win.pages["processing"]
     assert proc.op_combo.isVisibleTo(proc) and not proc.op_panel.isVisibleTo(proc)
     assert proc.apply_btn.isVisibleTo(proc)
     win.navigate("image", animate=False)
-    win.resize(800, 480)                               # minimum window: side panel moves below the image
-    wait(200)
+    _resize(win, 800, 480)                             # minimum window: side panel moves below the image
     assert win.pages["image"].pane.is_stacked()
     win.resize(1500, 920)
     wait(100)
@@ -233,12 +251,11 @@ def test_layout_audit_zero_issues(gui):
     from tests.layout_audit import audit_page, logical_size
     win.pages["results"].show_tab("compare")             # audit the Compare tab too
     for (w, h, sc) in ((1280, 720, 1.25), (1366, 768, 1.0), (1920, 1080, 1.5), (1920, 1080, 1.0), (0, 0, 0)):
-        win.resize(*(logical_size(w, h, sc) if w else (800, 480)))   # (0,0,0) = minimum window size
-        wait(150)
+        _resize(win, *(logical_size(w, h, sc) if w else (800, 480)))   # (0,0,0) = minimum window size
         for key in win.pages:
             win.navigate(key, animate=False)
-            wait(150)
+            wait(300)
             issues = audit_page(win.pages[key], win)
-            assert not issues, f"{w}x{h}@{int(sc * 100)} {key}: {issues[:3]}"
+            assert not issues, f"{w}x{h}@{int(sc * 100)} {key}: {issues[:3]} || {_diag(win, win.pages[key])}"
     win.resize(1500, 920)
     wait(100)

@@ -11,8 +11,8 @@ from __future__ import annotations
 
 from PySide6.QtCore import QEvent, QObject, QSize, Qt, Signal
 from PySide6.QtGui import QPainter, QPalette
-from PySide6.QtWidgets import (QBoxLayout, QFrame, QGridLayout, QLabel, QScrollArea, QSizePolicy, QToolButton,
-                               QVBoxLayout, QWidget)
+from PySide6.QtWidgets import (QBoxLayout, QComboBox, QFrame, QGridLayout, QLabel, QScrollArea, QSizePolicy,
+                               QStyle, QStyleOptionComboBox, QStylePainter, QToolButton, QVBoxLayout, QWidget)
 
 QWIDGETSIZE_MAX = 16777215
 
@@ -253,3 +253,24 @@ class _ResizeWatcher(QObject):
 def on_resize(widget: QWidget, callback) -> None:
     """Call callback(width) whenever widget is resized or shown (uses its final geometry)."""
     _ResizeWatcher(widget, callback)
+
+
+class ElidedCombo(QComboBox):
+    """Combo box whose displayed text is elided ("…") when narrow; full text in the tooltip."""
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+        self.setMinimumContentsLength(8)
+        self.currentTextChanged.connect(lambda t: self.setToolTip(t))
+
+    def paintEvent(self, _event) -> None:  # noqa: N802
+        p = QStylePainter(self)
+        opt = QStyleOptionComboBox()
+        self.initStyleOption(opt)
+        p.drawComplexControl(QStyle.ComplexControl.CC_ComboBox, opt)
+        rect = self.style().subControlRect(QStyle.ComplexControl.CC_ComboBox, opt,
+                                           QStyle.SubControl.SC_ComboBoxEditField, self)
+        opt.currentText = self.fontMetrics().elidedText(opt.currentText, Qt.TextElideMode.ElideRight,
+                                                        max(10, rect.width() - 4))
+        p.drawControl(QStyle.ControlElement.CE_ComboBoxLabel, opt)
