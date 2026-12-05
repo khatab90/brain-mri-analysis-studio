@@ -155,7 +155,7 @@ docs/                   implementation plan and screenshots
 | Automated tests | 54 passed, 0 skipped on the Linux build machine (including the real brain-model tests) |
 | Real model `yolov11-seg-brain.pt` | Loaded (YOLO11m-seg, class `tumor`). Tested on 168 real LGG slices and through the full GUI: inference, overlay, ground-truth Dice/IoU and PDF export ([example report](docs/example_report.pdf)) |
 | No-detection handling | Tested on a real tumour-free slice: 0 regions, no mask drawn |
-| PyInstaller build | Spec verified by a Linux DIP-only build: the bundle started, loaded an image and passed `--self-test`. **A real Windows build and test still has to be done** |
+| Windows EXE | **Built and tested on Windows (GitHub Actions, windows-latest)**: all tests passed, then `BrainMRIAnalysisStudio.exe --self-test` on a real MRI slice passed (model loaded, tumour found, 116 ms CPU inference). Workflow: `.github/workflows/build-windows.yml` |
 | CUDA inference | Code path present but untested (no GPU on the build machine) |
 
 ## 9. Licences
