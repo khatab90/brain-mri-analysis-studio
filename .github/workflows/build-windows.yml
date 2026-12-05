@@ -1,0 +1,70 @@
+# Builds and tests the Windows EXE on a real Windows machine (GitHub-hosted runner).
+# Push this project to a GitHub repository, then: Actions → "Build Windows EXE" → Run workflow.
+# The finished app is attached to the run as "BrainMRIAnalysisStudio-Windows" (a zip).
+name: Build Windows EXE
+
+on:
+  workflow_dispatch:
+  push:
+    tags: ["v*"]
+
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install dependencies (CPU PyTorch)
+        run: |
+          python -m pip install --upgrade pip
+          pip install torch torchvision --index-url https://download.pytorch.org/whl/cpu
+          pip install -r requirements.txt -r requirements-dev.txt
+
+      - name: Get pretrained weights (if not committed)
+        shell: pwsh
+        run: |
+          $w = "models/yolov11-seg-brain.pt"
+          if (-not (Test-Path $w)) {
+            Invoke-WebRequest -Uri "https://huggingface.co/shahriarhd/brain-scan-ai-yolov11-seg/resolve/main/yolov11-seg-brain.pt" -OutFile $w
+          }
+          $h = (Get-FileHash $w -Algorithm SHA256).Hash.ToLower()
+          Write-Host "SHA-256: $h"
+          if ($h -ne "939076ddf87de86d537b7609a2f5c7f3d1c5256445dc0be73c3f838b0c386fa4") {
+            Write-Warning "Weights hash differs from the file verified during development."
+          }
+
+      - name: Run tests
+        env:
+          BRAIN_MRI_TEST_IMAGE: sample_data/lgg_examples/TCGA_HT_7473_19970826_16.tif
+        run: python -m pytest -q tests
+
+      - name: Build with PyInstaller
+        run: pyinstaller --noconfirm --clean build_tools/BrainMRIAnalysisStudio.spec
+
+      - name: Add models, samples and README
+        shell: pwsh
+        run: |
+          $d = "dist/BrainMRIAnalysisStudio"
+          New-Item -ItemType Directory -Force "$d/models" | Out-Null
+          Copy-Item models/yolov11-seg-brain.pt, models/README.txt "$d/models/"
+          Copy-Item -Recurse sample_data "$d/sample_data"
+          Copy-Item README.md "$d/"
+
+      - name: Self-test the packaged EXE
+        shell: pwsh
+        run: |
+          $p = Start-Process -FilePath "dist/BrainMRIAnalysisStudio/BrainMRIAnalysisStudio.exe" `
+               -ArgumentList "--self-test", "sample_data/lgg_examples/TCGA_HT_7473_19970826_16.tif" -Wait -PassThru
+          Get-Content "$env:APPDATA/BrainMRIAnalysisStudio/self_test.log"
+          if ($p.ExitCode -ne 0) { throw "Self-test failed (exit code $($p.ExitCode))" }
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: BrainMRIAnalysisStudio-Windows
+          path: dist/BrainMRIAnalysisStudio
+          retention-days: 30

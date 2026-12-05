@@ -1,0 +1,4 @@
+# Development, testing and packaging
+pytest>=7.4
+pypdf>=4.0
+pyinstaller>=6.3
