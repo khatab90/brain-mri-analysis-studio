@@ -214,6 +214,15 @@ def _diag(win, page) -> str:
         if sp.isVisible():
             parts.append(f"SidePanel w={sp.width()} vp={sp.viewport().width()} body={sp.widget().width()} "
                          f"bodyMin={sp.widget().minimumSizeHint().width()}")
+    from PySide6.QtWidgets import QWidget
+    big = sorted(((c.minimumSizeHint().width(), c.minimumWidth(), type(c).__name__,
+                   (c.text()[:25] if hasattr(c, "text") and callable(c.text) else ""), c.font().family(),
+                   c.font().pointSizeF()) for c in page.findChildren(QWidget) if c.isVisibleTo(page)),
+                 reverse=True)
+    leafy = [b for b in big if b[2] not in ("QWidget", "Card", "ResponsivePane", "SidePanel", "FlowGrid",
+                                             "QScrollArea", "QStackedWidget", "QTabWidget", "Collapsible")][:8]
+    parts.append("largest min widths: " + "; ".join(f"{t}('{x}') min={m}/{mw} font={f} {sz}"
+                                                     for m, mw, t, x, f, sz in leafy))
     return " | ".join(parts)
 
 
