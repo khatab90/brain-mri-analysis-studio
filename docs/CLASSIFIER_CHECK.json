@@ -1,0 +1,198 @@
+{
+ "ckpt": "/tmp/best.pt",
+ "ckpt_sha256": "a25054d408db804a63609846e2f3d6516fa433b84a328d089cbab4ac83f142d1",
+ "ckpt_size": 111554543,
+ "ckpt_keys": [
+  "classes",
+  "epoch",
+  "img_size",
+  "manifest_sha256",
+  "mean",
+  "model",
+  "std",
+  "timm_name",
+  "val_metrics"
+ ],
+ "ckpt_timm_name": "convnextv2_tiny.fcmae_ft_in22k_in1k",
+ "ckpt_epoch": 9,
+ "ckpt_classes": [
+  "glioma",
+  "meningioma",
+  "notumor",
+  "pituitary"
+ ],
+ "ckpt_img_size": 224,
+ "ckpt_mean": [
+  0.485,
+  0.456,
+  0.406
+ ],
+ "ckpt_std": [
+  0.229,
+  0.224,
+  0.225
+ ],
+ "ckpt_manifest_sha256": "5070281fac3be49b83bb433feb4544704f95f62fe5f0154c5fb66a7aadace3c4",
+ "manifest_sha256_local": "5070281fac3be49b83bb433feb4544704f95f62fe5f0154c5fb66a7aadace3c4",
+ "manifest_matches_checkpoint": true,
+ "fp16_file": "convnextv2_brain_tumor_fp16.pt",
+ "fp16_size": 55805511,
+ "fp16_sha256": "8fdcf3cec7a92ad54cb9e412b1e1ff5a7adf3e88671e3e5526a484af0ed99546",
+ "app_load_ms": 721.6,
+ "test_total": 1042,
+ "test_found": 961,
+ "test_file_sha_match": 961,
+ "cpu_ms_per_image_fp32_batch": 242.6,
+ "acc_fp32_app_pipeline": 0.9802289281997919,
+ "acc_fp16_app_pipeline": 0.9802289281997919,
+ "acc_training_run_same_images": 0.9802289281997919,
+ "agree_fp32_vs_training_run": 1.0,
+ "agree_fp16_vs_fp32": 1.0,
+ "median_prob_diff_vs_training_run": 4.2135721435521134e-05,
+ "max_prob_diff_vs_training_run": 0.004573759917984033,
+ "max_prob_diff_fp16_vs_fp32": 0.0065805017948150635,
+ "confusion_fp16": [
+  [
+   252,
+   4,
+   0,
+   0
+  ],
+  [
+   2,
+   247,
+   0,
+   2
+  ],
+  [
+   3,
+   0,
+   197,
+   0
+  ],
+  [
+   1,
+   4,
+   3,
+   246
+  ]
+ ],
+ "samples": [
+  {
+   "file": "glioma_Tr-gl_522.jpg",
+   "true": "glioma",
+   "pred": "glioma",
+   "confidence": 0.9204
+  },
+  {
+   "file": "glioma_Tr-gl_1391.jpg",
+   "true": "glioma",
+   "pred": "glioma",
+   "confidence": 0.9243
+  },
+  {
+   "file": "glioma_Te-gl_349.jpg",
+   "true": "glioma",
+   "pred": "glioma",
+   "confidence": 0.9321
+  },
+  {
+   "file": "meningioma_Tr-me_1171.jpg",
+   "true": "meningioma",
+   "pred": "meningioma",
+   "confidence": 0.9046
+  },
+  {
+   "file": "meningioma_Tr-me_531.jpg",
+   "true": "meningioma",
+   "pred": "meningioma",
+   "confidence": 0.927
+  },
+  {
+   "file": "meningioma_Tr-me_654.jpg",
+   "true": "meningioma",
+   "pred": "meningioma",
+   "confidence": 0.9065
+  },
+  {
+   "file": "notumor_Te-no_252.jpg",
+   "true": "notumor",
+   "pred": "notumor",
+   "confidence": 0.9269
+  },
+  {
+   "file": "notumor_Tr-no_560.jpg",
+   "true": "notumor",
+   "pred": "notumor",
+   "confidence": 0.9183
+  },
+  {
+   "file": "notumor_Tr-no_1145.jpg",
+   "true": "notumor",
+   "pred": "notumor",
+   "confidence": 0.9244
+  },
+  {
+   "file": "pituitary_Tr-pi_396.jpg",
+   "true": "pituitary",
+   "pred": "pituitary",
+   "confidence": 0.3591
+  },
+  {
+   "file": "pituitary_Te-pi_48.jpg",
+   "true": "pituitary",
+   "pred": "pituitary",
+   "confidence": 0.9326
+  },
+  {
+   "file": "pituitary_Tr-pi_1283.jpg",
+   "true": "pituitary",
+   "pred": "pituitary",
+   "confidence": 0.9395
+  },
+  {
+   "file": "misclassified_glioma_Te-gl_275.jpg",
+   "true": "glioma",
+   "pred": "meningioma",
+   "confidence": 0.7586
+  },
+  {
+   "file": "misclassified_pituitary_Tr-pi_1399.jpg",
+   "true": "pituitary",
+   "pred": "meningioma",
+   "confidence": 0.3706
+  }
+ ],
+ "lgg_flair_predictions": [
+  {
+   "file": "TCGA_FG_5962_20000626_24.tif",
+   "pred": "meningioma",
+   "confidence": 0.9285
+  },
+  {
+   "file": "TCGA_FG_5962_20000626_25.tif",
+   "pred": "meningioma",
+   "confidence": 0.9152
+  },
+  {
+   "file": "TCGA_HT_7473_19970826_12.tif",
+   "pred": "meningioma",
+   "confidence": 0.8979
+  },
+  {
+   "file": "TCGA_HT_7473_19970826_16.tif",
+   "pred": "glioma",
+   "confidence": 0.9386
+  },
+  {
+   "file": "TCGA_HT_7473_19970826_20.tif",
+   "pred": "glioma",
+   "confidence": 0.9481
+  },
+  {
+   "file": "TCGA_HT_7473_19970826_3.tif",
+   "pred": "meningioma",
+   "confidence": 0.9432
+  }
+ ]
+}
