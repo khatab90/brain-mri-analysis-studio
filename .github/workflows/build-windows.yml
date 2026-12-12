@@ -117,7 +117,8 @@ jobs:
           if (-not (Test-Path $menu)) { throw "Start-menu shortcut missing: $menu" }
           Remove-Item "$env:APPDATA/BrainMRIAnalysisStudio/self_test.log" -ErrorAction SilentlyContinue
           $img = "$dir\sample_data\classification_examples\glioma_Te-gl_349.jpg"
-          $p = Start-Process -FilePath "$dir\BrainMRIAnalysisStudio.exe" -ArgumentList "--self-test", $img -Wait -PassThru
+          # the install path contains spaces: quote the argument (Start-Process joins arguments with spaces)
+          $p = Start-Process -FilePath "$dir\BrainMRIAnalysisStudio.exe" -ArgumentList "--self-test", "`"$img`"" -Wait -PassThru
           Get-Content "$env:APPDATA/BrainMRIAnalysisStudio/self_test.log"
           if (-not (Select-String -Path "$env:APPDATA/BrainMRIAnalysisStudio/self_test.log" -Pattern "prediction Glioma 93\.")) { throw "installed classifier did not reproduce the expected prediction" }
           if ($p.ExitCode -ne 0) { throw "self-test of the installed app failed (exit code $($p.ExitCode))" }
