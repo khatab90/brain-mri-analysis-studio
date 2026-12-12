@@ -1,0 +1,62 @@
+# One-off: fetch the trained ConvNeXt V2 checkpoint from the owner's Google Drive, verify it against
+# the public test images, and commit the compact application copy + sample images + check report.
+name: Prepare ConvNeXt classifier
+
+on:
+  workflow_dispatch:
+    inputs:
+      drive_file_id:
+        description: "Google Drive file id of convnextv2_tiny best.pt"
+        default: "1_gZKxFrZGpGEZovmytelaY8mIC018d5Z"
+
+permissions:
+  contents: write
+
+jobs:
+  prepare:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install
+        run: |
+          python -m pip install --upgrade pip
+          pip install torch torchvision --index-url https://download.pytorch.org/whl/cpu
+          pip install "timm>=1.0" pandas opencv-python-headless Pillow gdown "kagglehub>=0.3"
+
+      - name: Download best.pt from Google Drive
+        run: |
+          gdown "${{ github.event.inputs.drive_file_id }}" -O /tmp/best.pt
+          ls -l /tmp/best.pt
+          python -c "import os,sys; s=os.path.getsize('/tmp/best.pt'); print(s); sys.exit(0 if s>50e6 else 1)"
+
+      - name: Download the public Kaggle dataset (test images)
+        continue-on-error: true
+        run: |
+          mkdir -p /tmp/kaggle
+          if curl -sSfL -o /tmp/k.zip https://www.kaggle.com/api/v1/datasets/download/masoudnickparvar/brain-tumor-mri-dataset; then
+            unzip -q /tmp/k.zip -d /tmp/kaggle/brain
+          else
+            python -c "import kagglehub,shutil; p=kagglehub.dataset_download('masoudnickparvar/brain-tumor-mri-dataset'); shutil.copytree(p,'/tmp/kaggle/brain')"
+          fi
+          find /tmp/kaggle -maxdepth 3 -type d | head -20
+          find /tmp/kaggle -name "*.jpg" | wc -l
+
+      - name: Prepare and verify
+        run: |
+          python build_tools/prepare_classifier.py --ckpt /tmp/best.pt --kaggle-dir /tmp/kaggle
+          cat docs/CLASSIFIER_CHECK.md
+
+      - name: Commit
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add models/convnextv2_brain_tumor_fp16.pt sample_data/classification_examples docs/CLASSIFIER_CHECK.*
+          git commit -m "Add ConvNeXt V2 classifier weights (fp16 copy of best.pt), test-split samples and check report"
+          git pull --rebase
+          git push
