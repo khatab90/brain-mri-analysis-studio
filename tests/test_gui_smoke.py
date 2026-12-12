@@ -4,6 +4,7 @@ from pathlib import Path
 
 import numpy as np
 import pytest
+from PySide6.QtCore import Qt
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
@@ -220,16 +221,63 @@ def test_six_sections_and_categories(gui):
     win, state, _ = gui
     assert list(win.pages) == ["dashboard", "image", "processing", "ai", "results", "settings"]
     from ui.processing_workspace import CATEGORIES
-    assert [c[1] for c in CATEGORIES] == ["Basic Processing", "Enhancement", "Noise Reduction", "Edge Detection",
-                                          "Segmentation"]
+    assert [c[1] for c in CATEGORIES] == ["Brain MRI Tools", "Basic Processing", "Enhancement", "Noise Reduction",
+                                          "Edge Detection", "Segmentation"]
     proc = win.pages["processing"]
+    # accordion: only the open category's operations are listed
+    proc.select_operation("nlmeans")
+    listed = [proc.op_list.item(i).data(Qt.ItemDataRole.UserRole) for i in range(proc.op_list.count())]
+    listed = [x for x in listed if x]
+    assert "nlmeans" in listed and "skull_strip" not in listed and proc._open_cat == "D"
+    proc.open_category("A")
+    assert proc._open_cat == "A" and proc.op_id == "preset_mri"
     # selecting an operation shows only its own parameters
     proc.select_operation("gaussian")
     assert set(proc.params.controls) == {"kernel_size", "sigma"}
     proc.select_operation("clahe")
-    assert set(proc.params.controls) == {"clip_limit", "tile_grid"}
+    assert set(proc.params.controls) == {"clip_limit", "tile_grid", "brain_only"}
     proc.select_entry("morphology")
     assert proc.op_id in ("erosion", "dilation", "opening", "closing") and proc.morph_row.isVisibleTo(proc)
+
+
+def test_brain_tools_region_growing_metrics_and_clear(gui):
+    win, state, _ = gui
+    win.navigate("processing", animate=False)
+    proc = win.pages["processing"]
+    # grayscale entry is hidden for a grayscale image
+    if state.original.ndim == 2:
+        proc.open_category("B")
+        listed = [proc.op_list.item(i).data(Qt.ItemDataRole.UserRole) for i in range(proc.op_list.count())]
+        assert "grayscale" not in listed
+    # quality metrics are added for enhancement steps
+    proc.select_operation("nlmeans")
+    proc.apply()
+    wait_pools()
+    e = state.history.current_entry()
+    assert e.op_id == "nlmeans" and "SSIM vs input" in e.info and "PSNR vs input" in e.info
+    if state.model.ready:          # AI check: classify before and after the step
+        proc.controls_tabs.setCurrentIndex(1)
+        proc.ai_check()
+        assert wait_until(lambda: getattr(proc, "last_ai_check", None) is not None, 120)
+        assert "%" in proc.ai_check_label.text()
+        proc.controls_tabs.setCurrentIndex(0)
+    # region growing seed from a click on the Before image
+    proc.select_operation("region_growing")
+    h, w = state.working_image().shape[:2]
+    proc._image_clicked(w // 2, h // 2)
+    assert proc.params.values()["seed_x"] == w // 2 and proc.params.values()["seed_y"] == h // 2
+    proc.apply()
+    wait_pools()
+    assert state.history.current_entry().op_id == "region_growing"
+    # the preset is one history entry listing its steps
+    proc.select_operation("preset_mri")
+    proc.apply()
+    wait_pools()
+    e = state.history.current_entry()
+    assert e.op_id == "preset_mri" and "Step 4" in e.info
+    # clear history keeps the original
+    proc._clear_history(confirm=False)
+    assert not state.history.entries and state.working_image() is state.original
 
 
 def _resize(win, w, h):
@@ -282,8 +330,12 @@ def test_responsive_behaviour(gui):
     win.navigate("processing", animate=False)
     wait(300)
     proc = win.pages["processing"]
-    assert proc.op_combo.isVisibleTo(proc) and not proc.op_panel.isVisibleTo(proc)
+    # the accordion list fits here; exactly one of list / combos is shown
+    assert proc.op_panel.isVisibleTo(proc) != proc.combo_row.isVisibleTo(proc)
     assert proc.apply_btn.isVisibleTo(proc)
+    _resize(win, 800, 480)
+    assert proc.combo_row.isVisibleTo(proc) and not proc.op_panel.isVisibleTo(proc)
+    _resize(win, *logical_size(1280, 720, 1.25))
     win.navigate("image", animate=False)
     _resize(win, 800, 480)                             # minimum window: still side by side, panel at minimum width
     pane = win.pages["image"].pane

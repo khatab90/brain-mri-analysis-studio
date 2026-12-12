@@ -46,8 +46,12 @@ def grayscale(img: np.ndarray, method: str = "Luminance (BT.601)") -> OpResult:
     }, notes=notes)
 
 
-def normalize(img: np.ndarray, out_min: int = 0, out_max: int = 255) -> OpResult:
-    """Min–max linear contrast stretch: I' = (I − Imin)/(Imax − Imin)·(b − a) + a."""
+def normalize(img: np.ndarray, out_min: int = 0, out_max: int = 255, method: str = "Min–max",
+              brain_only: bool = False) -> OpResult:
+    """Linear contrast stretch I' = (I − lo)/(hi − lo)·(b − a) + a.
+
+    Min–max: lo/hi = image minimum/maximum. Percentile: lo/hi = 1st/99th percentile (robust to a few very
+    bright skull or artefact pixels), optionally measured inside the brain region only."""
     out_min, out_max = int(out_min), int(out_max)
     notes = []
     if out_max <= out_min:
@@ -58,7 +62,19 @@ def normalize(img: np.ndarray, out_min: int = 0, out_max: int = 255) -> OpResult
     gray = to_gray(img)
     if img.ndim == 3:
         notes.append("Colour input converted to grayscale before normalization.")
-    lo, hi = int(gray.min()), int(gray.max())
+    region = gray
+    if brain_only:
+        from core.brain import auto_mask
+        m = auto_mask(gray)
+        if m.any():
+            region = gray[m]
+            notes.append(f"Range measured inside the brain region ({100 * m.mean():.1f} % of the image).")
+    if method.startswith("Percentile"):
+        lo, hi = (int(round(v)) for v in np.percentile(region, [1, 99]))
+        clipped = 100 * ((gray < lo) | (gray > hi)).mean()
+        notes.append(f"Percentile 1–99 %: {clipped:.1f} % of the pixels were outside and are clipped.")
+    else:
+        lo, hi = int(region.min()), int(region.max())
     if hi == lo:
         out = np.full_like(gray, out_min)
         notes.append("Image is constant — every pixel set to the lower bound.")
@@ -66,7 +82,8 @@ def normalize(img: np.ndarray, out_min: int = 0, out_max: int = 255) -> OpResult
         f = (gray.astype(np.float32) - lo) / (hi - lo)
         out = np.round(f * (out_max - out_min) + out_min).clip(0, 255).astype(np.uint8)
     return OpResult(out, info={
-        "Input range": f"{lo} – {hi}",
+        "Method": method,
+        "Input range used": f"{lo} – {hi}",
         "Output range": f"{int(out.min())} – {int(out.max())}",
         "Target range": f"{out_min} – {out_max}",
     }, notes=notes)

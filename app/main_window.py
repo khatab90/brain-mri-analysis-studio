@@ -56,20 +56,11 @@ class MainWindow(QMainWindow):
             self.stack.addWidget(p)
         self.nav.page_requested.connect(self.navigate)
 
-        sb = self.statusBar()
-        self.sb_image = QLabel("No image loaded")
-        self.sb_working = QLabel("")
-        self.sb_model = QLabel("")
-        self.sb_device = QLabel("")
-        sb.addWidget(self.sb_image)
-        sb.addWidget(self.sb_working)
-        sb.addPermanentWidget(self.sb_model)
-        sb.addPermanentWidget(self.sb_device)
+        self.setStatusBar(None)     # no status bar: each page shows its own status
 
         state.image_loaded.connect(self._update_status)
         state.working_changed.connect(self._update_status)
         state.model_changed.connect(self._update_status)
-        state.status_message.connect(lambda m, t: sb.showMessage(m, t))
         self._anim: QPropertyAnimation | None = None
         self.navigate("dashboard", animate=False)
         self._update_status()
@@ -128,7 +119,7 @@ class MainWindow(QMainWindow):
         msg = f"Loaded {img.name} ({img.width} × {img.height})"
         if img.notes:
             msg += " — " + " ".join(img.notes)
-        self.statusBar().showMessage(msg, 8000)
+        self.state.status_message.emit(msg, 8000)
         self.navigate("image")
         return True
 
@@ -171,15 +162,7 @@ class MainWindow(QMainWindow):
     # ---------- status ----------
     def _update_status(self) -> None:
         s = self.state
-        if s.image:
-            self.sb_image.setText(f"Image: {s.image.name}  ({s.image.width}×{s.image.height})")
-            self.sb_working.setText(f"Working image: {s.working_label()}")
-        else:
-            self.sb_image.setText("No image loaded")
-            self.sb_working.setText("")
         m = s.model
-        self.sb_model.setText(f"ConvNeXt: {m.state.value}")
-        self.sb_device.setText(f"Device: {m.info.device_name}" if m.info.device_name else "")
         txt = {
             ModelState.READY: f"● Model ready ({m.info.device_name})",
             ModelState.LOADING: "◌ Model loading…",

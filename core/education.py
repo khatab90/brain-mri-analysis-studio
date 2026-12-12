@@ -39,7 +39,7 @@ EXPLANATIONS: dict[str, Explanation] = {
         "A single-channel 8-bit image. For grayscale-content MRI, pixel values are identical to the input.",
     ),
     "normalize": Explanation(
-        "Intensity Normalization (Min–Max)",
+        "Intensity Normalization (Percentile / Min–Max)",
         "A linear point operation that stretches the observed intensity range [I_min, I_max] to a chosen "
         "output range [a, b].",
         "I'(x,y) = (I(x,y) − I_min) / (I_max − I_min) · (b − a) + a",
@@ -47,7 +47,10 @@ EXPLANATIONS: dict[str, Explanation] = {
         "on a common scale before comparison, thresholding or model input.",
         "Contrast increases when the original range is narrow. The histogram shape is preserved but "
         "stretched/shifted; relative order of intensities never changes.",
-        [("Output min (a)", "Value assigned to the darkest pixel."),
+        [("Method", "Percentile 1–99 % ignores a few extreme pixels (skull, artefacts); min–max uses the "
+                    "absolute minimum and maximum."),
+         ("Measure in brain only", "Take the range from brain tissue, not skull and background."),
+         ("Output min (a)", "Value assigned to the darkest pixel."),
          ("Output max (b)", "Value assigned to the brightest pixel.")],
         "Same structures, full use of the selected range. A single bright outlier pixel limits the stretch.",
     ),
@@ -225,6 +228,195 @@ EXPLANATIONS: dict[str, Explanation] = {
          ("Minimum area", "Removes tiny regions (noise)."),
          ("Boxes / labels", "Drawing options only.")],
         "A labelled colour image and a table of regions. These are connected regions — not tumour detections.",
+    ),
+    "skull_strip": Explanation(
+        "Skull Stripping (Brain Extraction)",
+        "Separates brain tissue from skull, scalp, eyes and background so later steps work on the brain only. "
+        "This is a classical 2-D approximation built from thresholding and morphology.",
+        "head = fill(largest CC(I > 0.4·T_otsu)),  fg = (G_σ*I > 0.5·s·T_otsu) ∧ head\n"
+        "brain = fill(dilate_k(largest central CC(erode_k(fg))))",
+        "Skull and fat are very bright in T1 images and the background is black; both dominate histograms, "
+        "equalization and thresholds. Removing them makes every intensity operation measure brain tissue.",
+        "Pixels outside the mask become 0. The erosion cuts thin links between brain and skull; the dilation "
+        "restores the brain border.",
+        [("Erosion", "Size of the cut between skull and brain (% of the image). Larger separates better but "
+                     "can split the brain."),
+         ("Threshold scale", "Raises or lowers the tissue threshold (× 0.5·Otsu)."),
+         ("Output", "Brain only, the outline drawn on the image, or the binary mask.")],
+        "Works best on axial slices. Sagittal/coronal slices or tumours touching the skull may need tuning — "
+        "always check the outline.",
+    ),
+    "bias_correction": Explanation(
+        "Bias Field Correction (Homomorphic Filtering)",
+        "MRI images often have a slow, smooth brightness variation (bias field) caused by the receiver coils. "
+        "The image is modelled as I = B · R (bias × true tissue). Taking the logarithm turns the product into a "
+        "sum, so the bias becomes a low-frequency component that a frequency-domain filter can suppress.",
+        "z = ln(1 + I),  Z = F{z},  S = H·Z,  g = exp(F⁻¹{S}) − 1\n"
+        "H(u,v) = (γH − γL)·[1 − exp(−D²(u,v) / 2D0²)] + γL",
+        "Uneven shading makes the same tissue look brighter on one side, which breaks global thresholds and "
+        "intensity comparisons. (Gonzalez & Woods, Ch. 4 — homomorphic filtering.)",
+        "Low frequencies (shading) are multiplied by γL < 1, high frequencies (tissue detail) by γH > 1.",
+        [("γL", "Gain for low frequencies — smaller removes more shading."),
+         ("γH", "Gain for high frequencies — larger boosts tissue contrast."),
+         ("Cut-off D0", "Boundary between 'shading' and 'detail' (% of the image size)."),
+         ("Keep background black", "Fill the background with the brain mean before the FFT, then restore it.")],
+        "More uniform white matter, the 'low-frequency shading' value in the Result tab decreases.",
+    ),
+    "window_level": Explanation(
+        "Window / Level (Intensity Windowing)",
+        "The display technique used by radiologists: only intensities inside a window [L − W/2, L + W/2] are "
+        "stretched over the full grey scale; values outside are clipped to black or white.",
+        "g = clip((I − (L − W/2)) / W · 255, 0, 255)",
+        "Brain tissue occupies a narrow part of the intensity range. Windowing spends all grey levels on it, "
+        "making subtle lesions visible.",
+        "Narrow window = high contrast for a small range; wide window = less contrast, more range.",
+        [("Auto", "Window = 1st–99th percentile of the brain region."),
+         ("Level", "Centre of the window."), ("Width", "Size of the window.")],
+        "Brain tissue uses the whole grey scale; skull/background saturate.",
+    ),
+    "gamma": Explanation(
+        "Gamma (Power-Law) Correction",
+        "A point operation that bends the intensity curve.",
+        "s = 255 · (r / 255)^γ",
+        "γ < 1 expands dark intensities (e.g. CSF, dark lesions); γ > 1 expands bright ones (e.g. enhancing "
+        "tumour rim, FLAIR hyperintensity).",
+        "Monotonic: the order of intensities never changes, only their spacing.",
+        [("γ", "< 1 brightens, > 1 darkens, = 1 no change.")],
+        "Dark or bright tissue becomes easier to distinguish, depending on γ.",
+    ),
+    "log": Explanation(
+        "Log Transform",
+        "Compresses the bright end of the range and expands the dark end.",
+        "s = c · ln(1 + r),  c = 255 / ln(1 + r_max)",
+        "Reveals detail hidden in dark regions; also used to display Fourier spectra.",
+        "Strong brightening of dark pixels, little change for bright ones.",
+        [("—", "c is computed automatically so that the brightest pixel maps to 255.")],
+        "A brighter image with visible detail in dark areas.",
+    ),
+    "unsharp": Explanation(
+        "Unsharp Masking / High-boost Filtering",
+        "Adds a multiple of the image's fine detail (image minus its blurred copy) back to the image.",
+        "mask = I − G_σ * I,   g = I + k · mask   (k = 1 unsharp masking, k > 1 high-boost)",
+        "Sharpens tumour borders, gyri and ventricles that were softened by acquisition or denoising.",
+        "Edges get stronger; noise is amplified too, so denoise first.",
+        [("Blur σ", "Scale of the details that are boosted."), ("Amount k", "How strongly they are added."),
+         ("Brain region only", "Leave skull and background unchanged.")],
+        "Crisper boundaries; the detail measure (Laplacian variance) increases.",
+    ),
+    "laplacian_sharpen": Explanation(
+        "Laplacian Sharpening",
+        "The Laplacian (second derivative) is large at intensity changes; subtracting it sharpens edges.",
+        "∇²I = I(x+1,y) + I(x−1,y) + I(x,y+1) + I(x,y−1) − 4I(x,y)   (4-neighbour)\n"
+        "g = I − c · ∇²I",
+        "A classic spatial-domain sharpening filter from the course.",
+        "Edges and fine texture are emphasised; uniform areas are unchanged.",
+        [("Kernel", "4- or 8-neighbour Laplacian."), ("Strength c", "Weight of the Laplacian.")],
+        "Sharper image; noise is also emphasised.",
+    ),
+    "frequency": Explanation(
+        "Frequency-Domain Filtering (FFT)",
+        "The image is transformed with the 2-D Fourier transform, multiplied by a filter H(u,v) and "
+        "transformed back. Low frequencies = smooth shading, high frequencies = edges and noise.",
+        "G(u,v) = H(u,v) · F(u,v),  g = F⁻¹{G}\n"
+        "Ideal: H = 1 if D ≤ D0;  Butterworth: H = 1 / (1 + (D/D0)^{2n});  Gaussian: H = exp(−D²/2D0²)\n"
+        "High-pass: H_HP = 1 − H_LP",
+        "Shows the link between spatial filters and frequencies; low-pass removes noise, high-pass extracts "
+        "edges. The spectrum view shows what the filter keeps.",
+        "The ideal filter rings (Gibbs artefact); Butterworth and Gaussian do not or much less.",
+        [("Filter", "Ideal, Butterworth (n = 2) or Gaussian."), ("Type", "Low-pass or high-pass."),
+         ("Cut-off D0", "Radius in % of the image size."), ("Show", "Filtered image or log-magnitude spectrum.")],
+        "Smoother (low-pass) or edge-only (high-pass) image, or the filtered spectrum.",
+    ),
+    "tophat": Explanation(
+        "Top-hat Contrast Enhancement",
+        "Morphological operations that extract small bright (white top-hat) or dark (black top-hat) details "
+        "relative to a structuring element.",
+        "White top-hat: T_w = I − (I ∘ B)   (opening)\nBlack top-hat: T_b = (I • B) − I   (closing)\n"
+        "Enhanced: g = I + T_w − T_b",
+        "Small bright lesions and dark sulci/ventricles are emphasised while large smooth regions stay the same.",
+        "Detail smaller than the element is boosted; larger structures are unaffected.",
+        [("Mode", "Enhanced image or one of the top-hat maps."),
+         ("Element size", "Details smaller than this are treated as 'detail'.")],
+        "Higher local contrast of small structures.",
+    ),
+    "nlmeans": Explanation(
+        "Non-Local Means Denoising",
+        "Each pixel is replaced by a weighted mean of pixels whose surrounding PATCHES look similar, searched "
+        "in a window — not only its direct neighbours.",
+        "NL(I)(p) = Σ_q w(p,q) I(q),   w(p,q) = exp(−‖P(p) − P(q)‖² / h²) / Z(p)",
+        "MRI noise (Rician) is removed while repeated textures and tissue borders are kept; NLM is a standard "
+        "MRI denoising method.",
+        "Much better edge preservation than Gaussian at the same noise reduction; slower.",
+        [("Strength h", "Higher removes more noise but can smooth fine detail."),
+         ("Patch size", "Size of the compared patches."), ("Search window", "Where similar patches are searched.")],
+        "Cleaner tissue, sharp borders. The estimated noise σ in the Result tab drops.",
+    ),
+    "anisotropic": Explanation(
+        "Anisotropic Diffusion (Perona–Malik)",
+        "Iterative smoothing that diffuses intensity inside regions but stops at edges, because the diffusion "
+        "coefficient falls where the gradient is large.",
+        "I ← I + λ Σ_{N,S,E,W} c(|∇I|)·∇I\nc(g) = exp(−(g/κ)²)   or   c(g) = 1 / (1 + (g/κ)²)",
+        "Classic edge-preserving MRI filter: smooths white matter and tumour interior, keeps their boundaries.",
+        "More iterations = smoother regions. Gradients larger than κ are treated as edges.",
+        [("Iterations", "Number of diffusion steps."), ("κ", "Edge threshold."),
+         ("λ", "Step size (≤ 0.25 for stability)."), ("Conduction", "Exponential favours high-contrast edges; "
+                                                                  "rational favours wide regions.")],
+        "Piecewise-smooth image with preserved edges.",
+    ),
+    "log_edges": Explanation(
+        "Laplacian of Gaussian (Marr–Hildreth)",
+        "Smooth with a Gaussian, take the Laplacian, and mark zero crossings as edges.",
+        "LoG = ∇²(G_σ * I);  edges where LoG changes sign with a strong slope",
+        "Second-derivative edge detector — closed contours, compared with Sobel (first derivative) and Canny.",
+        "Larger σ finds coarser boundaries and ignores noise.",
+        [("σ", "Scale of the Gaussian."), ("Output", "Zero-crossing edges or the LoG magnitude.")],
+        "Thin closed contours around regions.",
+    ),
+    "region_growing": Explanation(
+        "Region Growing",
+        "Starts from a seed pixel and adds connected neighbours whose intensity is within a tolerance of the "
+        "seed — a classical region-based segmentation.",
+        "R₀ = {seed};  R_{k+1} = R_k ∪ {q ∈ N(R_k) : |I(q) − I(seed)| ≤ T}",
+        "A user-guided way to outline a homogeneous region such as a tumour. The result is a binary mask that "
+        "can be compared with the expert mask (Dice / IoU).",
+        "Too large a tolerance leaks into neighbouring tissue; too small leaves holes.",
+        [("Seed x, y", "Click the region in the Before image."), ("Tolerance ±", "Allowed intensity difference."),
+         ("Connectivity", "4- or 8-neighbours.")],
+        "A white region on black — a DIP mask, not a diagnosis.",
+    ),
+    "kmeans": Explanation(
+        "K-means Intensity Clustering",
+        "Groups pixels into k clusters by intensity, minimising the distance to the cluster centres.",
+        "minimise Σ_i Σ_{x∈C_i} (I(x) − μ_i)²,   iterate: assign to nearest μ, update μ",
+        "Separates tissue classes (CSF, grey matter, white matter, lesion) without manual thresholds.",
+        "Clusters are sorted dark → bright; the brightest cluster is often an enhancing lesion or fat but not "
+        "necessarily tumour.",
+        [("Clusters k", "Number of tissue classes."), ("Brain region only", "Cluster brain pixels only."),
+         ("Output", "Colour label map or one cluster as a mask.")],
+        "A colour-coded tissue map, or a binary mask usable for Dice / IoU.",
+    ),
+    "asymmetry": Explanation(
+        "Hemispheric Asymmetry Map",
+        "The left and right hemispheres of a healthy axial slice are roughly mirror images. The slice is "
+        "mirrored around the midline and the absolute difference is shown.",
+        "A(x,y) = |G_σ*I(x,y) − G_σ*I(2·x_m − x, y)|   inside the brain",
+        "A tumour usually breaks the symmetry, so it appears as a hot spot — on both sides, because the "
+        "difference is symmetric.",
+        "Head tilt and normal anatomical differences also produce asymmetry.",
+        [("Midline", "Brain centre (mask centroid) or image centre."), ("Smoothing σ", "Suppresses noise."),
+         ("Output", "Overlay on the image or the map alone.")],
+        "A heat map with the asymmetry index in the Result tab.",
+    ),
+    "preset_mri": Explanation(
+        "MRI Enhancement Preset",
+        "A ready-made chain of the brain-specific steps in the order used in MRI preprocessing pipelines.",
+        "I → skull stripping → bias-field correction (homomorphic) → non-local means → CLAHE (brain only)",
+        "Each step prepares the next: removing skull/background makes the bias estimate and CLAHE measure brain "
+        "tissue only; correcting shading before denoising keeps NLM from treating shading as structure.",
+        "Uniform, denoised brain with higher local contrast and a black background.",
+        [("Skull stripping first", "Untick for images that are already skull-stripped."),
+         ("Denoise strength h", "Non-local means strength."), ("CLAHE clip limit", "Local contrast limit.")],
+        "One history entry; the Result tab lists each step and its time.",
     ),
     "ai": Explanation(
         "ConvNeXt V2 Tiny Image Classification (fine-tuned)",

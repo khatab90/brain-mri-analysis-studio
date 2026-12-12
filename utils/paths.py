@@ -7,7 +7,7 @@ from pathlib import Path
 
 APP_NAME = "BrainMRIAnalysisStudio"
 APP_DISPLAY_NAME = "Brain MRI Analysis Studio"
-APP_VERSION = "2.0.0"
+APP_VERSION = "2.1.0"
 MODEL_FILENAME = "convnextv2_brain_tumor_fp16.pt"
 MODEL_SOURCE = "ConvNeXt V2 Tiny fine-tuned by the project owner (Google Colab, 3 Kaggle datasets)"
 

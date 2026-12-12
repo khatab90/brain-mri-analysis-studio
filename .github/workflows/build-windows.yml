@@ -1,8 +1,8 @@
 # Builds and tests the Windows EXE on a real Windows machine (GitHub-hosted runner).
 # Push this project to a GitHub repository, then: Actions → "Build Windows EXE" → Run workflow.
 # The finished app is published as a GitHub Release (resumable downloads) with:
-#   BrainMRIAnalysisStudio-Windows-Setup.exe  — ONE self-extracting file (no 7-Zip needed), tested on Windows
-#   BrainMRIAnalysisStudio-Windows.zip        — the same app as a normal zip, tested after extraction
+#   BrainMRIAnalysisStudio-Setup.exe            — installer (desktop + Start-menu shortcuts, uninstaller), tested
+#   BrainMRIAnalysisStudio-Windows-Portable.zip — the same app without installation, tested after extraction
 #   SHA256SUMS.txt                            — checksums to verify the downloads
 name: Build Windows EXE
 
@@ -75,58 +75,68 @@ jobs:
           if (-not (Select-String -Path "$env:APPDATA/BrainMRIAnalysisStudio/self_test.log" -Pattern "prediction Glioma 93\.")) { throw "packaged classifier did not reproduce the expected prediction (Glioma 93.x %)" }
           if ($p.ExitCode -ne 0) { throw "Self-test failed (exit code $($p.ExitCode))" }
 
-      - name: Package (self-extracting EXE + zip) and test the archives
+      - name: Build the installer (Inno Setup) and the portable zip
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force release | Out-Null
           Push-Location dist
-          7z a -tzip -mx=5 ../release/BrainMRIAnalysisStudio-Windows.zip BrainMRIAnalysisStudio | Out-Null
-          # the self-extractor module ships with the full 7-Zip install, not with the bare 7z.exe on the runner
-          $sfxMod = @("C:\Program Files\7-Zip\7z.sfx", "C:\Program Files (x86)\7-Zip\7z.sfx") | Where-Object { Test-Path $_ } | Select-Object -First 1
-          if (-not $sfxMod) {
-            choco install 7zip.install -y --no-progress | Out-Null
-            $sfxMod = "C:\Program Files\7-Zip\7z.sfx"
-          }
-          if (-not (Test-Path $sfxMod)) { throw "7z.sfx module not found" }
-          Write-Host "SFX module: $sfxMod"
-          & "C:\Program Files\7-Zip\7z.exe" a -t7z -mx=7 "-sfx$sfxMod" ../release/BrainMRIAnalysisStudio-Windows-Setup.exe BrainMRIAnalysisStudio | Out-Null
-          if ($LASTEXITCODE -ne 0) { throw "creating the self-extracting EXE failed" }
+          7z a -tzip -mx=5 ../release/BrainMRIAnalysisStudio-Windows-Portable.zip BrainMRIAnalysisStudio | Out-Null
           Pop-Location
-          7z t release/BrainMRIAnalysisStudio-Windows.zip | Select-String "Everything is Ok|Files:|Size:"
+          7z t release/BrainMRIAnalysisStudio-Windows-Portable.zip | Select-String "Everything is Ok|Files:|Size:"
           if ($LASTEXITCODE -ne 0) { throw "zip test failed" }
-          7z t release/BrainMRIAnalysisStudio-Windows-Setup.exe | Select-String "Everything is Ok|Files:|Size:"
-          if ($LASTEXITCODE -ne 0) { throw "self-extracting archive test failed" }
+          $iscc = @("C:\Program Files (x86)\Inno Setup 6\ISCC.exe", "C:\Program Files\Inno Setup 6\ISCC.exe") | Where-Object { Test-Path $_ } | Select-Object -First 1
+          if (-not $iscc) {
+            choco install innosetup -y --no-progress | Out-Null
+            $iscc = @("C:\Program Files (x86)\Inno Setup 6\ISCC.exe", "C:\Program Files\Inno Setup 6\ISCC.exe") | Where-Object { Test-Path $_ } | Select-Object -First 1
+          }
+          if (-not $iscc) { throw "Inno Setup compiler not found" }
+          $ver = (python -c "from utils.paths import APP_VERSION; print(APP_VERSION)").Trim()
+          $src = (Resolve-Path dist/BrainMRIAnalysisStudio).Path
+          & $iscc "/DAppVersion=$ver" "/DSourceDir=$src" build_tools/installer.iss
+          if ($LASTEXITCODE -ne 0) { throw "Inno Setup failed" }
           $lines = Get-ChildItem release -File | Sort-Object Name | ForEach-Object {
             "{0}  {1}  ({2:N1} MB)" -f (Get-FileHash $_.FullName -Algorithm SHA256).Hash, $_.Name, ($_.Length / 1MB) }
           $lines | Set-Content release/SHA256SUMS.txt -Encoding utf8
           Get-Content release/SHA256SUMS.txt
 
-      - name: Extract with Windows' built-in extractor and self-test the extracted copy
+      - name: Install silently, check the shortcuts, self-test the installed app, uninstall
         shell: pwsh
         run: |
-          Expand-Archive -Path release/BrainMRIAnalysisStudio-Windows.zip -DestinationPath C:/BrainMRI-test -Force
+          $setup = (Resolve-Path release/BrainMRIAnalysisStudio-Setup.exe).Path
+          $dir = "$env:LOCALAPPDATA\Programs\Brain MRI Analysis Studio"
+          $i = Start-Process -FilePath $setup -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/CURRENTUSER', '/TASKS=desktopicon', '/LOG=install.log' -Wait -PassThru
+          if ($i.ExitCode -ne 0) { Get-Content install.log -Tail 40; throw "installer failed (exit code $($i.ExitCode))" }
+          if (-not (Test-Path "$dir\BrainMRIAnalysisStudio.exe")) { Get-Content install.log -Tail 40; throw "app not found in $dir" }
+          $desk = [Environment]::GetFolderPath('Desktop')
+          $lnk = Join-Path $desk "Brain MRI Analysis Studio.lnk"
+          if (-not (Test-Path $lnk)) { throw "desktop shortcut missing: $lnk" }
+          $target = (New-Object -ComObject WScript.Shell).CreateShortcut($lnk).TargetPath
+          Write-Host "Desktop shortcut -> $target"
+          if ($target -notlike "*BrainMRIAnalysisStudio.exe") { throw "desktop shortcut points to $target" }
+          $menu = Join-Path ([Environment]::GetFolderPath('Programs')) "Brain MRI Analysis Studio.lnk"
+          if (-not (Test-Path $menu)) { throw "Start-menu shortcut missing: $menu" }
+          Remove-Item "$env:APPDATA/BrainMRIAnalysisStudio/self_test.log" -ErrorAction SilentlyContinue
+          $img = "$dir\sample_data\classification_examples\glioma_Te-gl_349.jpg"
+          $p = Start-Process -FilePath "$dir\BrainMRIAnalysisStudio.exe" -ArgumentList "--self-test", $img -Wait -PassThru
+          Get-Content "$env:APPDATA/BrainMRIAnalysisStudio/self_test.log"
+          if (-not (Select-String -Path "$env:APPDATA/BrainMRIAnalysisStudio/self_test.log" -Pattern "prediction Glioma 93\.")) { throw "installed classifier did not reproduce the expected prediction" }
+          if ($p.ExitCode -ne 0) { throw "self-test of the installed app failed (exit code $($p.ExitCode))" }
+          $u = Start-Process -FilePath "$dir\unins000.exe" -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART' -Wait -PassThru
+          Start-Sleep -Seconds 5
+          if (Test-Path $lnk) { throw "uninstaller left the desktop shortcut" }
+          if (Test-Path "$dir\BrainMRIAnalysisStudio.exe") { throw "uninstaller left the program files" }
+          Write-Host "Install → shortcuts → self-test → uninstall: OK"
+
+      - name: Self-test the portable zip (Windows' built-in extractor)
+        shell: pwsh
+        run: |
+          Expand-Archive -Path release/BrainMRIAnalysisStudio-Windows-Portable.zip -DestinationPath C:/BrainMRI-test -Force
           $exe = "C:/BrainMRI-test/BrainMRIAnalysisStudio/BrainMRIAnalysisStudio.exe"
-          if (-not (Test-Path "C:/BrainMRI-test/BrainMRIAnalysisStudio/_internal/ucrtbase.dll")) { Write-Host "note: ucrtbase.dll not bundled (system copy used)" }
           Remove-Item "$env:APPDATA/BrainMRIAnalysisStudio/self_test.log" -ErrorAction SilentlyContinue
           $img = "C:/BrainMRI-test/BrainMRIAnalysisStudio/sample_data/classification_examples/glioma_Te-gl_349.jpg"
           $p = Start-Process -FilePath $exe -ArgumentList "--self-test", $img -Wait -PassThru
           Get-Content "$env:APPDATA/BrainMRIAnalysisStudio/self_test.log"
-          if (-not (Select-String -Path "$env:APPDATA/BrainMRIAnalysisStudio/self_test.log" -Pattern "prediction Glioma 93\.")) { throw "packaged classifier did not reproduce the expected prediction (Glioma 93.x %)" }
-          if ($p.ExitCode -ne 0) { throw "Self-test of the extracted copy failed (exit code $($p.ExitCode))" }
-
-      - name: Run the self-extracting EXE silently and self-test that copy
-        shell: pwsh
-        run: |
-          $sfx = (Resolve-Path release/BrainMRIAnalysisStudio-Windows-Setup.exe).Path
-          $x = Start-Process -FilePath $sfx -ArgumentList '-oC:\BrainMRI-sfx', '-y' -Wait -PassThru
-          if ($x.ExitCode -ne 0) { throw "self-extraction failed (exit code $($x.ExitCode))" }
-          Remove-Item "$env:APPDATA/BrainMRIAnalysisStudio/self_test.log" -ErrorAction SilentlyContinue
-          $exe = "C:/BrainMRI-sfx/BrainMRIAnalysisStudio/BrainMRIAnalysisStudio.exe"
-          $img = "C:/BrainMRI-sfx/BrainMRIAnalysisStudio/sample_data/classification_examples/glioma_Te-gl_349.jpg"
-          $p = Start-Process -FilePath $exe -ArgumentList "--self-test", $img -Wait -PassThru
-          Get-Content "$env:APPDATA/BrainMRIAnalysisStudio/self_test.log"
-          if (-not (Select-String -Path "$env:APPDATA/BrainMRIAnalysisStudio/self_test.log" -Pattern "prediction Glioma 93\.")) { throw "packaged classifier did not reproduce the expected prediction (Glioma 93.x %)" }
-          if ($p.ExitCode -ne 0) { throw "Self-test of the self-extracted copy failed (exit code $($p.ExitCode))" }
+          if ($p.ExitCode -ne 0) { throw "Self-test of the portable copy failed (exit code $($p.ExitCode))" }
 
       - name: Publish GitHub Release
         shell: pwsh
@@ -139,11 +149,11 @@ jobs:
           Brain MRI Analysis Studio — Windows build ${{ github.run_number }} (commit ${{ github.sha }})
 
           **Download one of:**
-          - ``BrainMRIAnalysisStudio-Windows-Setup.exe`` (recommended) — one self-extracting file, no other tools needed. Double-click it, set the folder to ``C:\BrainMRI`` (not inside OneDrive) and press Extract, then run ``C:\BrainMRI\BrainMRIAnalysisStudio\BrainMRIAnalysisStudio.exe``.
-          - ``BrainMRIAnalysisStudio-Windows.zip`` — the same app as a normal zip.
+          - ``BrainMRIAnalysisStudio-Setup.exe`` (recommended) — installer: double-click → Next → Install. Adds a desktop shortcut and a Start-menu entry, no administrator rights needed, uninstall from Windows Settings → Apps.
+          - ``BrainMRIAnalysisStudio-Windows-Portable.zip`` — the same app without installation.
 
           Before extracting, compare the file's SHA-256 with the list below (``certutil -hashfile <file> SHA256``).
-          This build passed all tests and the packaged self-test. Both downloads were extracted on Windows and self-tested again.
+          This build passed all tests and the packaged self-test. The installer was installed silently on Windows (shortcuts checked, app self-tested, then uninstalled) and the zip was extracted and self-tested.
 
           ``````
           $sums

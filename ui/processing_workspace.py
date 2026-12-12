@@ -29,20 +29,50 @@ from workers.processing_worker import processing_pool, run_async
 MORPH_OPS = ("erosion", "dilation", "opening", "closing")
 # (letter, category, [(entry id, display name)]) — "morphology" groups the four morphological operators
 CATEGORIES = [
-    ("A", "Basic Processing", [("grayscale", "Grayscale"), ("normalize", "Normalization"), ("resize", "Resize")]),
-    ("B", "Enhancement", [("hist_eq", "Histogram Equalization"), ("clahe", "CLAHE")]),
-    ("C", "Noise Reduction", [("gaussian", "Gaussian Filter"), ("median", "Median Filter"),
-                              ("bilateral", "Bilateral Filter")]),
-    ("D", "Edge Detection", [("sobel", "Sobel"), ("canny", "Canny")]),
-    ("E", "Segmentation", [("binary_threshold", "Binary Thresholding"), ("otsu", "Otsu Thresholding"),
+    ("A", "Brain MRI Tools", [("preset_mri", "MRI Enhancement Preset"), ("skull_strip", "Skull Stripping"),
+                              ("bias_correction", "Bias Field Correction"), ("window_level", "Window / Level"),
+                              ("tophat", "Top-hat Contrast"), ("asymmetry", "Asymmetry Map")]),
+    ("B", "Basic Processing", [("grayscale", "Grayscale"), ("normalize", "Normalization"), ("resize", "Resize")]),
+    ("C", "Enhancement", [("hist_eq", "Histogram Equalization"), ("clahe", "CLAHE"), ("gamma", "Gamma Correction"),
+                          ("log", "Log Transform"), ("unsharp", "Unsharp Mask / High-boost"),
+                          ("laplacian_sharpen", "Laplacian Sharpening"), ("frequency", "Frequency-Domain Filter")]),
+    ("D", "Noise Reduction", [("gaussian", "Gaussian Filter"), ("median", "Median Filter"),
+                              ("bilateral", "Bilateral Filter"), ("nlmeans", "Non-Local Means"),
+                              ("anisotropic", "Anisotropic Diffusion")]),
+    ("E", "Edge Detection", [("sobel", "Sobel"), ("canny", "Canny"), ("log_edges", "Laplacian of Gaussian")]),
+    ("F", "Segmentation", [("binary_threshold", "Binary Thresholding"), ("otsu", "Otsu Thresholding"),
                            ("morphology", "Morphological Operations"),
-                           ("connected_components", "Connected Components")]),
+                           ("connected_components", "Connected Components"), ("region_growing", "Region Growing"),
+                           ("kmeans", "K-means Clustering")]),
 ]
+CATEGORY_OF = {eid: letter for letter, _, items in CATEGORIES for eid, _ in items}
+QUALITY_STAGES = ("preprocessing", "enhancement", "noise")
+COMPARE_FILTERS = ("gaussian", "median", "bilateral", "nlmeans", "anisotropic")
 ENTRY_NAMES = {eid: name for _, _, items in CATEGORIES for eid, name in items}
 SHORT_HELP = {
+    "preset_mri": "One click: skull stripping → bias-field correction → non-local means → CLAHE inside the brain.",
+    "skull_strip": "Removes skull, scalp and background so the next steps measure brain tissue only. "
+                   "Check the outline — it is a classical approximation.",
+    "bias_correction": "Homomorphic filter: flattens the smooth bright/dark shading of MRI coils while keeping "
+                       "tissue contrast.",
+    "window_level": "Radiology windowing: spends all grey levels on the brain intensity range.",
+    "tophat": "Morphological top-hat: boosts small bright lesions and dark sulci / ventricles.",
+    "asymmetry": "Mirrors the slice around the midline; a tumour breaks left–right symmetry. Axial slices only.",
     "grayscale": "Converts a colour image to one intensity channel (Y = 0.299R + 0.587G + 0.114B). "
                  "Grayscale MRI is kept unchanged.",
-    "normalize": "Stretches the intensity range linearly to [a, b] so images share a common scale.",
+    "normalize": "Stretches the 1–99 % intensity range of the brain to [a, b] — robust to bright skull pixels.",
+    "gamma": "Power-law curve: γ < 1 brightens dark tissue, γ > 1 stretches bright tissue.",
+    "log": "Expands dark intensities, compresses bright ones.",
+    "unsharp": "Adds back fine detail (image − blur) to sharpen tumour borders and gyri. Denoise first.",
+    "laplacian_sharpen": "Subtracts the Laplacian (second derivative) to sharpen edges.",
+    "frequency": "FFT → filter (ideal / Butterworth / Gaussian, low or high pass) → inverse FFT. "
+                 "Can show the filtered spectrum.",
+    "nlmeans": "Averages pixels with similar surrounding patches — strong MRI noise removal with sharp borders.",
+    "anisotropic": "Perona–Malik diffusion: smooths inside tissues and stops at edges.",
+    "log_edges": "Gaussian smoothing + Laplacian; edges at the zero crossings.",
+    "region_growing": "Click the tumour in the Before image: the region grows to connected pixels of similar "
+                      "intensity. Compare it with the expert mask in Results.",
+    "kmeans": "Clusters brain pixels into k intensity classes (CSF, grey/white matter, lesion).",
     "resize": "Resamples the image to a new size, e.g. 224 × 224 like the ConvNeXt classifier's input size.",
     "hist_eq": "Spreads intensities using the cumulative histogram to raise global contrast. No parameters.",
     "clahe": "Equalizes contrast in small tiles with a clip limit, revealing local detail without boosting "
@@ -63,10 +93,22 @@ VIEW_MODES = ["Before / After", "Slider", "Original", "Result"]
 VIEW_ICONS = {"Before / After": "compare", "Slider": "eye", "Original": "image", "Result": "layers"}
 
 
-def _run_op(op: Operation, img: np.ndarray, params: dict[str, Any]) -> tuple[OpResult, float]:
+def _run_op(op: Operation, img: np.ndarray, params: dict[str, Any],
+            roi: np.ndarray | None = None) -> tuple[OpResult, float]:
     t0 = time.perf_counter()
     res = op.run(img, params)
-    return res, (time.perf_counter() - t0) * 1000
+    ms = (time.perf_counter() - t0) * 1000
+    if op.stage in QUALITY_STAGES and res.image.ndim == 2:
+        from core.quality import quality_info
+        from utils.image_conversion import to_gray
+        before = img if img.ndim == 2 else to_gray(img)
+        try:
+            q = quality_info(before, res.image, roi)
+        except Exception:  # noqa: BLE001 — metrics must never break an operation
+            q = {}
+        if q:
+            res.info = {**res.info, **q}
+    return res, ms
 
 
 def entry_for(op_id: str) -> str:
@@ -78,7 +120,7 @@ class ProcessingPage(QWidget):
         super().__init__()
         self.setObjectName("Page")
         self.state, self.navigate = state, navigate
-        self.op_id = "clahe"
+        self.op_id = "skull_strip"
         self.morph_op = "opening"
         self.op_params: dict[str, dict[str, Any]] = {k: op.defaults() for k, op in OPERATIONS.items()}
         self.preview: tuple[str, dict, OpResult, float] | None = None
@@ -109,7 +151,7 @@ class ProcessingPage(QWidget):
         state.image_loaded.connect(self._on_image_loaded)
         state.history_changed.connect(self._refresh_history)
         state.working_changed.connect(self._on_working_changed)
-        self.select_operation("clahe")
+        self.select_operation("skull_strip")
         self._on_image_loaded()
 
     # ================= layout =================
@@ -130,7 +172,23 @@ class ProcessingPage(QWidget):
         self.reset_btn = button("Reset to Original", "reset", tooltip="Use the unmodified original image again")
         self.reset_btn.clicked.connect(self._reset_original)
         top.addWidget(self.reset_btn)
+        self.clear_btn = QToolButton()
+        set_icon(self.clear_btn, "history")
+        self.clear_btn.setToolTip("Clear history — delete all processing steps (the original is kept)")
+        self.clear_btn.clicked.connect(self._clear_history)
+        top.addWidget(self.clear_btn)
         return top
+
+    def _clear_history(self, confirm: bool = True) -> None:
+        n = len(self.state.history.entries)
+        if not n:
+            return
+        if confirm and QMessageBox.question(self, "Clear history", f"Delete all {n} processing steps? The original "
+                                            "image is kept.") != QMessageBox.StandardButton.Yes:
+            return
+        self.preview = None
+        self.state.clear_history()
+        self._set_status("History cleared — working on the original image.")
 
     def _build_op_list(self) -> QWidget:
         w = QWidget()
@@ -145,22 +203,60 @@ class ProcessingPage(QWidget):
         self.op_list.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.op_list.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self._entry_rows: dict[str, int] = {}
+        self._open_cat = "A"
+        self.op_list.currentItemChanged.connect(self._entry_clicked)
+        self.op_list.itemClicked.connect(self._item_clicked)
+        self._rebuild_op_list()
+        lay.addWidget(self.op_list, 1)
+        return w
+
+    def _visible_items(self, items):
+        color = self.state.original is not None and self.state.original.ndim == 3
+        return [(eid, n) for eid, n in items if eid != "grayscale" or color]
+
+    def _rebuild_op_list(self) -> None:
+        """Accordion: every category header, but only the open category's operations (never scrolls)."""
+        self.op_list.blockSignals(True)
+        self.op_list.clear()
+        self._entry_rows = {}
+        dark = theme.current_name().startswith("Dark")
         for letter, cat, items in CATEGORIES:
-            head = QListWidgetItem(f"{letter}.  {cat}")
-            head.setFlags(Qt.ItemFlag.NoItemFlags)
+            vis = self._visible_items(items)
+            head = QListWidgetItem(f"{'▾' if letter == self._open_cat else '▸'}  {letter}.  {cat}  ({len(vis)})")
+            head.setData(Qt.ItemDataRole.UserRole + 1, letter)
+            head.setFlags(Qt.ItemFlag.ItemIsEnabled)
             f = head.font()
             f.setBold(True)
             head.setFont(f)
-            head.setForeground(Qt.GlobalColor.white if theme.current_name().startswith("Dark") else Qt.GlobalColor.black)
+            head.setForeground(Qt.GlobalColor.white if dark else Qt.GlobalColor.black)
             self.op_list.addItem(head)
-            for eid, name in items:
+            if letter != self._open_cat:
+                continue
+            for eid, name in vis:
                 it = QListWidgetItem(f"    {name}")
                 it.setData(Qt.ItemDataRole.UserRole, eid)
                 self._entry_rows[eid] = self.op_list.count()
                 self.op_list.addItem(it)
-        self.op_list.currentItemChanged.connect(self._entry_clicked)
-        lay.addWidget(self.op_list, 1)
-        return w
+        row = self._entry_rows.get(entry_for(self.op_id)) if hasattr(self, "op_id") else None
+        if row is not None:
+            self.op_list.setCurrentRow(row)
+        self.op_list.blockSignals(False)
+        if hasattr(self, "history_combo"):
+            self._mark_done()
+
+    def _item_clicked(self, it: QListWidgetItem) -> None:
+        letter = it.data(Qt.ItemDataRole.UserRole + 1)
+        if letter:
+            self.open_category(letter)
+
+    def open_category(self, letter: str) -> None:
+        if letter == self._open_cat:
+            return
+        self._open_cat = letter
+        items = self._visible_items(next(i for l, _c, i in CATEGORIES if l == letter))
+        if items and CATEGORY_OF.get(entry_for(self.op_id)) != letter:
+            self.select_entry(items[0][0])
+        self._rebuild_op_list()
 
     def _build_center(self) -> QWidget:
         w = QWidget()
@@ -185,10 +281,13 @@ class ProcessingPage(QWidget):
         self.before = ImageViewer("Before")
         self.after = ImageViewer("After", placeholder="Press Apply (or adjust a slider)\nto see the result")
         link_views(self.before.view, self.after.view)
+        self.before.view.image_clicked.connect(self._image_clicked)
         sl.addWidget(self.before)
         sl.addWidget(self.after)
         self.slider = SliderCompare()
         self.single = ImageViewer("Original", placeholder="Open an MRI image first")
+        self.single.view.image_clicked.connect(lambda x, y: self._image_clicked(x, y)
+                                               if self.view_mode.current() == "Original" else None)
         self.view_stack.addWidget(sbs)
         self.view_stack.addWidget(self.slider)
         self.view_stack.addWidget(self.single)
@@ -213,13 +312,22 @@ class ProcessingPage(QWidget):
         ol = QVBoxLayout(op)
         ol.setContentsMargins(0, 8, 0, 0)
         ol.setSpacing(8)
-        self.op_combo = ElidedCombo()      # replaces the list when it does not fit
-        for letter, cat, items in CATEGORIES:
-            for eid, name in items:
-                self.op_combo.addItem(f"{letter}. {name}", eid)
+        # category + operation selectors replace the list when it does not fit (short popups, no scrolling)
+        self.combo_row = QWidget()
+        self.combo_row.setObjectName("Transparent")
+        cr = QHBoxLayout(self.combo_row)
+        cr.setContentsMargins(0, 0, 0, 0)
+        cr.setSpacing(6)
+        self.cat_combo = ElidedCombo()
+        for letter, cat, _items in CATEGORIES:
+            self.cat_combo.addItem(f"{letter}. {cat}", letter)
+        self.cat_combo.activated.connect(lambda i: self.open_category(self.cat_combo.itemData(i)))
+        self.op_combo = ElidedCombo()
         self.op_combo.activated.connect(lambda i: self.select_entry(self.op_combo.itemData(i)))
-        self.op_combo.hide()
-        ol.addWidget(self.op_combo)
+        cr.addWidget(self.cat_combo, 2)
+        cr.addWidget(self.op_combo, 3)
+        self.combo_row.hide()
+        ol.addWidget(self.combo_row)
         trow = QHBoxLayout()
         trow.setSpacing(6)
         self.op_title = ElidedLabel("", "h2")
@@ -248,7 +356,8 @@ class ProcessingPage(QWidget):
         self.params = ParamPanel()
         self.params.changed.connect(self._params_changed)
         ol.addWidget(self.params)
-        self.compare_btn = button("  Compare all three filters", "grid", tooltip="Gaussian vs. median vs. bilateral")
+        self.compare_btn = button("  Compare noise filters", "grid",
+                                  tooltip="Gaussian, median, bilateral, non-local means and anisotropic diffusion")
         self.compare_btn.clicked.connect(self.compare_filters)
         ol.addWidget(self.compare_btn)
         ol.addStretch(1)
@@ -290,6 +399,15 @@ class ProcessingPage(QWidget):
         rl.addWidget(self.result_table)
         self.result_notes = label("", "hint", wrap=True)
         rl.addWidget(self.result_notes)
+        arow = QHBoxLayout()
+        arow.setSpacing(6)
+        self.ai_check_btn = button("  AI check", "ai", tooltip="Classify the image before and after this step with "
+                                                              "ConvNeXt and compare the probabilities")
+        self.ai_check_btn.clicked.connect(self.ai_check)
+        arow.addWidget(self.ai_check_btn)
+        self.ai_check_label = ElidedLabel("", "hint")
+        arow.addWidget(self.ai_check_label, 1)
+        rl.addLayout(arow)
         self.comp_info = label("", "hint", wrap=True)
         rl.addWidget(self.comp_info)
         self.comp_table = QTableWidget(0, 4)
@@ -324,7 +442,7 @@ class ProcessingPage(QWidget):
         super().resizeEvent(event)
         list_fits = self.width() >= 980 and self._op_list_height() <= self.height() - 70
         self.op_panel.setVisible(list_fits)
-        self.op_combo.setVisible(not list_fits)
+        self.combo_row.setVisible(not list_fits)
         self.op_help.setVisible(self.height() >= 560)
         # the histogram is collapsed automatically on short windows (user can re-open it)
         if not getattr(self, "_hist_user_set", False):
@@ -372,14 +490,16 @@ class ProcessingPage(QWidget):
             self.morph_selector.setCurrentText(op_id.capitalize())
             self.morph_selector.blockSignals(False)
         eid = entry_for(op_id)
+        letter = CATEGORY_OF.get(eid, self._open_cat)
+        if letter != self._open_cat:
+            self._open_cat = letter
+            self._rebuild_op_list()
         row = self._entry_rows.get(eid)
         if row is not None:
             self.op_list.blockSignals(True)
             self.op_list.setCurrentRow(row)
             self.op_list.blockSignals(False)
-        idx = self.op_combo.findData(eid)
-        if idx >= 0:
-            self.op_combo.setCurrentIndex(idx)
+        self._fill_op_combo()
         op = OPERATIONS[op_id]
         self.op_title.setText(ENTRY_NAMES.get(eid, op.name))
         self.op_title.update()
@@ -387,6 +507,8 @@ class ProcessingPage(QWidget):
         self.op_title.setToolTip(SHORT_HELP.get(eid, op.short))
         self.morph_row.setVisible(op_id in MORPH_OPS)
         self.compare_btn.setVisible(op.stage == "noise")
+        self.ai_check_btn.setEnabled(True)
+        self.ai_check_label.setText("")
         self.params.set_params(op.params)
         self.params.set_values(self.op_params.get(op_id, op.defaults()))
         self.reset_params_btn.setEnabled(bool(op.params))
@@ -398,6 +520,16 @@ class ProcessingPage(QWidget):
         self._update_views()
         if self.live_cb.isChecked() and self.state.has_image:
             self._preview_timer.start()
+
+    def _fill_op_combo(self) -> None:
+        self.cat_combo.setCurrentIndex(max(0, self.cat_combo.findData(self._open_cat)))
+        self.op_combo.blockSignals(True)
+        self.op_combo.clear()
+        items = next(i for l, _c, i in CATEGORIES if l == self._open_cat)
+        for eid, name in self._visible_items(items):
+            self.op_combo.addItem(name, eid)
+        self.op_combo.setCurrentIndex(max(0, self.op_combo.findData(entry_for(self.op_id))))
+        self.op_combo.blockSignals(False)
 
     # ================= education =================
     def _fill_education(self, op_id: str) -> None:  # noqa: ARG002 — shown in LearnDialog on demand
@@ -433,7 +565,11 @@ class ProcessingPage(QWidget):
                 self.preview = None
                 self._set_status(f"Preview failed: {msg}")
 
-        run_async(_run_op, op, img, params, on_done=done, on_error=failed, pool=processing_pool())
+        run_async(_run_op, op, img, params, self._roi(img), on_done=done, on_error=failed, pool=processing_pool())
+
+    def _roi(self, img: np.ndarray) -> np.ndarray | None:
+        gt = self.state.ground_truth
+        return gt.astype(bool) if gt is not None and gt.shape == img.shape[:2] else None
 
     def apply(self) -> None:
         if self._busy:
@@ -468,12 +604,62 @@ class ProcessingPage(QWidget):
             self._set_status(f"{op.name} failed: {msg}")
             QMessageBox.warning(self, f"{op.name} failed", msg)
 
-        run_async(_run_op, op, img, params, on_done=done, on_error=failed, pool=processing_pool())
+        run_async(_run_op, op, img, params, self._roi(img), on_done=done, on_error=failed, pool=processing_pool())
 
     def _set_busy(self, busy: bool) -> None:
         self._busy = busy
         self.busy.setVisible(busy)
         self.apply_btn.setEnabled(not busy and self.state.has_image)
+
+    def _image_clicked(self, x: int, y: int) -> None:
+        if self.op_id != "region_growing":
+            return
+        vals = self.params.values()
+        vals.update(seed_x=int(x), seed_y=int(y))
+        self.params.set_values(vals)
+        self.op_params[self.op_id] = self.params.values()
+        self._set_status(f"Seed set to ({x}, {y}).")
+        if self.state.has_image:
+            self._preview_timer.start()
+
+    # ================= AI check =================
+    def ai_check(self) -> None:
+        s = self.state
+        if not s.model.ready:
+            self.ai_check_label.setText("The AI model is not loaded.")
+            return
+        before, after, _bl, _al, res, _st = self._pair()
+        if before is None or after is None:
+            self.ai_check_label.setText("Apply or preview an operation first.")
+            return
+        from workers.model_worker import model_pool
+        b, a = before.copy(), after.copy()
+
+        def work():
+            return s.model.predict(b, with_cam=False), s.model.predict(a, with_cam=False)
+
+        self.ai_check_btn.setEnabled(False)
+        self.ai_check_label.setText("Classifying before and after…")
+
+        def done(pair, _ms):
+            self.ai_check_btn.setEnabled(True)
+            rb, ra = pair
+            i = rb.pred_index
+            same = rb.pred_index == ra.pred_index
+            txt = (f"{rb.pred_label} {rb.confidence * 100:.1f} % → {ra.probs[i] * 100:.1f} %"
+                   + ("" if same else f" · now {ra.pred_label} {ra.confidence * 100:.1f} %"))
+            self.ai_check_label.setText(txt)
+            self.ai_check_label.setToolTip("Before: " + ", ".join(f"{n} {p * 100:.1f} %" for n, p in rb.ranked())
+                                           + "\nAfter: " + ", ".join(f"{n} {p * 100:.1f} %" for n, p in ra.ranked())
+                                           + "\nThe classifier was trained on unprocessed slices; processing that "
+                                             "changes the prediction is not necessarily better.")
+            self.last_ai_check = (rb, ra)
+
+        def failed(msg, _tb):
+            self.ai_check_btn.setEnabled(True)
+            self.ai_check_label.setText(f"AI check failed: {msg}")
+
+        run_async(work, on_done=done, on_error=failed, pool=model_pool())
 
     # ================= history =================
     def _history_selected(self, index: int) -> None:
@@ -505,7 +691,11 @@ class ProcessingPage(QWidget):
         self.history_combo.blockSignals(False)
         self.history_combo.setEnabled(self.state.has_image)
         self.reset_btn.setEnabled(self.state.has_image and h.current != -1)
-        # completion marks on the operation list
+        self.clear_btn.setEnabled(bool(h.entries))
+        self._mark_done()
+
+    def _mark_done(self) -> None:
+        h = self.state.history
         done_ops = {e.op_id for e in h.successful()}
         done_entries = {entry_for(o) for o in done_ops}
         t = theme.tokens()
@@ -516,6 +706,8 @@ class ProcessingPage(QWidget):
     # ================= view updates =================
     def _on_image_loaded(self) -> None:
         self.preview = None
+        self._rebuild_op_list()        # Grayscale is listed only for colour images
+        self._fill_op_combo()
         self.apply_btn.setEnabled(self.state.has_image)
         self.apply_btn.setToolTip("" if self.state.has_image else "Open an MRI image first")
         self._set_status("" if self.state.has_image else "Open an MRI image to start (Dashboard → Open MRI Image).")
@@ -628,7 +820,7 @@ class ProcessingPage(QWidget):
             self._set_status("Open an MRI image first.")
             return
         self.op_params[self.op_id] = self.params.values()
-        ops = [OPERATIONS[k] for k in ("gaussian", "median", "bilateral")]
+        ops = [OPERATIONS[k] for k in COMPARE_FILTERS]
         jobs = [(op, coerce_params(op, self.op_params.get(op.id, op.defaults()))) for op in ops]
 
         def work():
@@ -655,7 +847,7 @@ class FilterCompareDialog(QDialog):
         self.resize(min(1200, scr.width() - 80) if scr else 1100, min(820, scr.height() - 80) if scr else 760)
         lay = QVBoxLayout(self)
         lay.setContentsMargins(14, 14, 14, 14)
-        lay.addWidget(label("Gaussian vs. median vs. bilateral (current parameters, same input)", "h2", wrap=True))
+        lay.addWidget(label("Noise filters compared (current parameters, same input)", "h2", wrap=True))
         grid = QGridLayout()
         grid.setSpacing(8)
         views = []
@@ -666,12 +858,20 @@ class FilterCompareDialog(QDialog):
         for i, (op, params, res, ms) in enumerate(results, start=1):
             v = ImageViewer(op.name)
             v.set_image(res.image, f"{ms:.1f} ms · " + ", ".join(f"{k}={val}" for k, val in params.items()))
-            grid.addWidget(v, i // 2, i % 2)
+            v.setToolTip(res.info.get("Estimated noise σ before / after", ""))
+            grid.addWidget(v, i // 3, i % 3)
             views.append(v)
         link_group([v.view for v in views])
+        for v in views:                      # equal tiles regardless of title length
+            v.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Ignored)
+        for c in range(3):
+            grid.setColumnStretch(c, 1)
+        for r in range(2):
+            grid.setRowStretch(r, 1)
         lay.addLayout(grid, 1)
-        lay.addWidget(label("Bilateral and median keep edges; Gaussian smooths everything equally. Nothing here is "
-                            "added to the history — choose a filter and press Apply.", "hint", wrap=True))
+        lay.addWidget(label("Non-local means, anisotropic diffusion, bilateral and median keep edges; Gaussian smooths "
+                            "everything equally. Nothing here is added to the history — choose a filter and press "
+                            "Apply.", "hint", wrap=True))
         close = button("Close")
         close.clicked.connect(self.accept)
         lay.addWidget(close, 0, Qt.AlignmentFlag.AlignRight)

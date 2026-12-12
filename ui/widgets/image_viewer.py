@@ -14,6 +14,7 @@ class ImageView(QWidget):
     """Paints the image scaled to fit (aspect ratio kept, centred)."""
     files_dropped = Signal(list)
     clicked = Signal()
+    image_clicked = Signal(int, int)   # pixel (x, y) in image coordinates
     double_clicked = Signal()
     zoom_changed = Signal(float)     # kept for API compatibility; emitted with the fit scale
     user_changed = Signal()
@@ -78,6 +79,12 @@ class ImageView(QWidget):
     def mouseReleaseEvent(self, e) -> None:  # noqa: N802
         if e.button() == Qt.MouseButton.LeftButton:
             self.clicked.emit()
+            r = self.target_rect()
+            pos = e.position()
+            if self._pix is not None and r.contains(pos):
+                x = int((pos.x() - r.x()) / r.width() * self._pix.width())
+                y = int((pos.y() - r.y()) / r.height() * self._pix.height())
+                self.image_clicked.emit(min(x, self._pix.width() - 1), min(y, self._pix.height() - 1))
         super().mouseReleaseEvent(e)
 
     def mouseDoubleClickEvent(self, e) -> None:  # noqa: N802

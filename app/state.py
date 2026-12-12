@@ -98,6 +98,13 @@ class AppState(QObject):
         self.history_changed.emit()
         self.working_changed.emit()
 
+    def clear_history(self) -> None:
+        """Delete every processing step (the original is untouched)."""
+        self.history.clear()
+        self.history_changed.emit()
+        self.working_changed.emit()
+        self.stats_changed.emit()
+
     def reset_to_original(self) -> None:
         self.history.reset()
         self.history_changed.emit()
@@ -135,7 +142,7 @@ class AppState(QObject):
         out.append(("Original MRI", "original", self.original))
         names = [("preprocessing", "Preprocessed"), ("enhancement", "Enhanced"), ("noise", "Filtered"),
                  ("edges", "Edge map"), ("threshold", "Thresholded"), ("morphology", "Morphological result"),
-                 ("components", "Connected components")]
+                 ("components", "Segmentation result")]
         for stage, label in names:
             e = self.history.latest_for_stage(stage)
             if e is not None and e.output is not None:

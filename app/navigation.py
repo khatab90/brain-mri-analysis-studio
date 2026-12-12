@@ -5,7 +5,6 @@ from PySide6.QtCore import QSize, Qt, Signal
 from PySide6.QtWidgets import QButtonGroup, QFrame, QHBoxLayout, QLabel, QPushButton, QVBoxLayout, QWidget
 
 from ui.widgets.icons import logo_pixmap, set_icon
-from utils.paths import APP_VERSION
 
 PAGES = [
     ("dashboard", "Dashboard", "dashboard"),
@@ -75,9 +74,8 @@ class NavBar(QFrame):
         self.model_label.setObjectName("NavFooter")
         self.model_label.setWordWrap(True)
         lay.addWidget(self.model_label)
-        self.foot = QLabel(f"v{APP_VERSION} · Offline")
-        self.foot.setObjectName("NavFooter")
-        lay.addWidget(self.foot)
+        self.foot = QLabel("")        # version line removed from the sidebar (kept in Settings → About)
+        self.foot.hide()
 
     def set_compact(self, on: bool) -> None:
         """Icon-only navigation for narrow windows (labels move to tooltips)."""
@@ -87,7 +85,6 @@ class NavBar(QFrame):
         self.setFixedWidth(COMPACT_WIDTH if on else FULL_WIDTH)
         self.layout().setContentsMargins(8 if on else 12, 16, 8 if on else 12, 12)
         self.titles.setVisible(not on)
-        self.foot.setVisible(not on)
         self.logo.setPixmap(logo_pixmap(34 if on else 38))
         for key, b in self.buttons.items():
             b.setText("" if on else f"  {self.texts[key].replace('&', '&&')}")

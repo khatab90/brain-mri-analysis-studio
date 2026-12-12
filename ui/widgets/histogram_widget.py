@@ -54,10 +54,13 @@ class HistogramWidget(FigureCanvasQTAgg):
         t = self._style()
         x = np.arange(256)
         stats = []
+        mask = self._brain_mask(before if before is not None else after)
         for img, lbl, col in ((before, before_label, t["accent"]), (after, after_label, t["accent2"])):
             if img is None:
                 continue
             g = to_gray(img)
+            if mask is not None and mask.shape == g.shape:
+                g = g[mask]          # brain region only: the black background no longer hides the tissue
             h = np.bincount(g.ravel(), minlength=256)[:256]
             self.ax.fill_between(x, h, step="mid", alpha=0.30, color=col, lw=0)
             self.ax.plot(x, h, drawstyle="steps-mid", color=col, lw=1.0, label=lbl)
@@ -70,9 +73,24 @@ class HistogramWidget(FigureCanvasQTAgg):
         leg = self.ax.legend(fontsize=7.5, frameon=False, loc="upper right")
         for txt in leg.get_texts():
             txt.set_color(t["text"])
+        if mask is not None:
+            stats.append("brain region only")
         self.ax.set_title("   ·   ".join(stats), fontsize=7.5, color=t["text2"], loc="left")
         self.fig.tight_layout(pad=0.6)
         self.draw_idle()
+
+    brain_only = True
+
+    def _brain_mask(self, img: np.ndarray | None) -> np.ndarray | None:
+        if img is None or not self.brain_only:
+            return None
+        key = (id(img), img.shape, int(img.ravel()[::997].sum()))
+        if getattr(self, "_mask_key", None) != key:
+            from core.brain import auto_mask
+            g = to_gray(img)
+            m = auto_mask(g)
+            self._mask_key, self._mask = key, (m if 0.02 < m.mean() < 0.98 else None)
+        return self._mask
 
     def refresh_theme(self) -> None:
         b, a, bl, al, th = self._last

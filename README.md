@@ -20,27 +20,31 @@ Built with Python · PySide6 · OpenCV · NumPy · Matplotlib · ReportLab · Py
 |---|---|
 | **Dashboard** | Open MRI Image, Start Analysis, real session counters (images, operations, model status), a workflow guide that highlights the next step, recent activity |
 | **Image Workspace** | Drag-and-drop or browse (PNG, JPG, JPEG, BMP, TIF, TIFF), image information, histogram. The original is stored **read-only** |
-| **Image Processing** | Operations grouped as A Basic Processing · B Enhancement · C Noise Reduction · D Edge Detection · E Segmentation. Only the selected operation's controls, a short explanation, Apply / Reset, **live preview**, Before/After · Slider · Original · Result views, histogram, working-image (history) selector, *Learn* dialog |
+| **Image Processing** | 33 operations in A Brain MRI Tools · B Basic Processing · C Enhancement · D Noise Reduction · E Edge Detection · F Segmentation. Only the selected operation's controls, a short explanation, Apply / Reset, **live preview**, Before/After · Slider · Original · Result views, brain-region histogram, quality measurements, AI check, working-image (history) selector, *Learn* dialog |
 | **AI Classification** | Steps: 1 Input (original or working image) · 2 Explanation (Grad-CAM, optional outline of the high-attention area) · 3 Run. Original / Heatmap / Overlay views, prediction, confidence, inference time, and the four class probabilities as bars. Warns when the confidence is low |
 | **Results & Evaluation** | Tabs: *Images* (original, processed, Grad-CAM heatmap, overlay) · *Evaluation* (classification summary + optional **known label → Correct / Incorrect**; ground-truth **Dice / IoU** for the DIP masks only with a reference mask) · *Compare* · *History*. PDF report and image export |
 | **Settings** | Weights file (the bundled one or the training run's `best.pt`), inference device, theme, output folder, Grad-CAM default and heatmap opacity |
 
 Every screen is fixed: no scrolling and no image zoom at 800×480 up to 1920×1080 and 100–150 % Windows scaling.
 
-### Implemented DIP operations (all real algorithms)
+### Implemented operations (all real algorithms) — 33 operations in 6 categories
 
-| Stage | Operations and parameters |
+The Image Processing list is an accordion: all categories are shown, only the open one lists its operations.
+
+| Category | Operations and parameters |
 |---|---|
-| 1 Acquisition | Copies the original and reports its statistics |
-| 2 Preprocessing | Grayscale (BT.601 / average; already-gray input is kept as is) · Min-max normalization [a, b] · Resizing (W, H, keep aspect, 5 interpolations) |
-| 3 Enhancement | Histogram equalization · CLAHE (clip limit, tile grid) |
-| 4 Noise reduction | Gaussian (kernel, σ) · Median (kernel) · Bilateral (d, σ colour, σ space) · *Compare all three* view |
-| 5 Edge detection | Sobel (Gx, Gy, magnitude; kernel 1–7) · Canny (low/high thresholds, aperture, L2) |
-| 6 Thresholding | Binary (T, invert) · Otsu (reports T*, class weights, means, σ²_B) |
-| 7 Morphology | Erosion · Dilation · Opening · Closing (kernel shape, size, iterations) |
-| 8 Connected components | 4/8-connectivity, minimum area, boxes, labels, a table of areas, boxes and centroids. These are labelled as *connected regions*, never tumours |
-| 9 AI classification | ConvNeXt V2 Tiny, 4 classes, softmax probabilities + Grad-CAM |
-| 10 Results & evaluation | Measurements, ground-truth metrics, report |
+| A Brain MRI Tools | **MRI Enhancement Preset** (skull stripping → bias correction → non-local means → brain CLAHE, one click) · **Skull Stripping** (erosion %, threshold scale; brain only / outline / mask) · **Bias Field Correction** (homomorphic filter: γL, γH, cut-off) · **Window / Level** (auto from the brain 1–99 %, or level & width) · **Top-hat Contrast** (I + white − black top-hat) · **Asymmetry Map** (left–right mirror difference, axial slices) |
+| B Basic Processing | Grayscale (listed only for colour images) · Normalization (robust percentile 1–99 % or min–max, measured in the brain) · Resizing |
+| C Enhancement | Histogram equalization and CLAHE (both optionally brain-only) · Gamma · Log · Unsharp mask / high-boost · Laplacian sharpening · Frequency-domain filter (ideal / Butterworth / Gaussian, low / high pass, filtered spectrum view) |
+| D Noise Reduction | Gaussian · Median · Bilateral · **Non-local means** · **Anisotropic diffusion** (Perona–Malik) · *Compare noise filters* (all five side by side) |
+| E Edge Detection | Sobel · Canny · Laplacian of Gaussian (zero crossings) |
+| F Segmentation | Binary and Otsu thresholding · Morphology · Connected components · **Region growing** (click the seed on the image) · **K-means** tissue clustering — the masks can be scored with Dice / IoU |
+
+**Measurements for every enhancement / denoising step** (Result tab): PSNR and SSIM against the step's input,
+entropy and contrast (σ) of the brain region, the estimated noise σ for the denoisers and — when an expert mask is
+loaded — the CNR of the tumour against the surrounding brain before → after. **AI check** classifies the image
+before and after the step with ConvNeXt and shows how the probabilities changed. The histogram is computed on the
+brain region only, so the black background no longer hides the tissue. *Clear history* removes all steps.
 
 Every operation works on the **current working image**: the output of the selected history entry, or the original. Each *Apply* adds a new history entry. Old entries are never overwritten, and any of them can be selected again.
 
@@ -100,6 +104,12 @@ python -m pytest -q tests
 * `test_gui_smoke.py`: drives the real GUI headlessly: navigation, invalid images, a 6-step pipeline with chaining, live preview not being recorded, comparison, ground-truth evaluation, PDF and *Export all*, responsive behaviour and a zero-issue layout audit
 * `layout_audit.py`: run `python tests/layout_audit.py out_dir` for screenshots and a clipping/overflow report at every supported resolution and scaling
 * `test_classifier_real.py`: with the real weights, re-runs the 14 sample images and checks that the predictions and confidences match the CI check
+
+## Install on Windows
+
+Download `BrainMRIAnalysisStudio-Setup.exe` from the latest release, double-click it → **Next** → **Install**.
+It installs for the current user (no administrator rights), adds a **desktop shortcut** and a Start-menu entry,
+and can be removed from *Windows Settings → Apps*. A portable zip is published as well.
 
 ## 5. Build the Windows EXE
 
