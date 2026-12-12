@@ -6,15 +6,15 @@ import sys
 import traceback
 from pathlib import Path
 
-# Offline / quiet configuration must be set before Ultralytics is imported anywhere.
-os.environ.setdefault("YOLO_OFFLINE", "1")
-os.environ.setdefault("YOLO_VERBOSE", "False")
+# Offline: timm/huggingface must never try the network (the weights are local).
+os.environ.setdefault("HF_HUB_OFFLINE", "1")
+os.environ.setdefault("HF_HUB_DISABLE_TELEMETRY", "1")
 os.environ.setdefault("MPLBACKEND", "QtAgg")
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 # In a windowed (no-console) PyInstaller build sys.stdout / sys.stderr are None; libraries that
-# print (Ultralytics, tqdm) would crash. Redirect them to a null stream.
+# print (timm, tqdm) would crash. Redirect them to a null stream.
 if sys.stdout is None:
     sys.stdout = open(os.devnull, "w", encoding="utf-8")
 if sys.stderr is None:

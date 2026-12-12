@@ -33,10 +33,10 @@ class ImageWorkspacePage(QWidget):
         top.addWidget(b, 0, Qt.AlignmentFlag.AlignBottom)
         self.b_proc = button("  Process", "process", None, "Open the image-processing workspace")
         self.b_proc.clicked.connect(lambda: self.navigate("processing"))
-        self.b_yolo = button("  Segment", "ai", None, "Run YOLO segmentation on this image")
-        self.b_yolo.clicked.connect(lambda: self.navigate("yolo"))
+        self.b_ai = button("  Classify", "ai", None, "Classify this image with ConvNeXt V2")
+        self.b_ai.clicked.connect(lambda: self.navigate("ai"))
         top.addWidget(self.b_proc, 0, Qt.AlignmentFlag.AlignBottom)
-        top.addWidget(self.b_yolo, 0, Qt.AlignmentFlag.AlignBottom)
+        top.addWidget(self.b_ai, 0, Qt.AlignmentFlag.AlignBottom)
         root.addLayout(top)
 
         exts = ", ".join(e.upper().lstrip(".") for e in SUPPORTED_EXTENSIONS)
@@ -74,7 +74,7 @@ class ImageWorkspacePage(QWidget):
 
     def refresh(self) -> None:
         img = self.state.image
-        for b in (self.b_proc, self.b_yolo):
+        for b in (self.b_proc, self.b_ai):
             b.setEnabled(img is not None)
             b.setToolTip("" if img is not None else "Open an MRI image first")
         if img is None:

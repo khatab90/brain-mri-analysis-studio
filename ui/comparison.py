@@ -31,8 +31,8 @@ class ComparisonPage(QWidget):
         lay.setContentsMargins(20, 16, 20, 16)
         lay.setSpacing(10)
         head = QHBoxLayout()
-        self.mode_hint = label("Each result is labelled Original, Traditional DIP or AI prediction — a thresholded "
-                               "image is not a segmentation by the model.", "hint", wrap=True)
+        self.mode_hint = label("Each result is labelled Original, Traditional DIP or AI — the AI images are the "
+                               "classifier's Grad-CAM attention, not a tumour segmentation.", "hint", wrap=True)
         head.addWidget(self.mode_hint, 1)
         self.mode = Segmented(["Side by side", "Slider", "Multi-stage grid"],
                               icons={"Side by side": "compare", "Slider": "eye", "Multi-stage grid": "grid"})
@@ -104,7 +104,7 @@ class ComparisonPage(QWidget):
         lay.addWidget(self.stack, 1)
 
         state.history_changed.connect(self.refresh)
-        state.segmentation_changed.connect(self.refresh)
+        state.classification_changed.connect(self.refresh)
         state.image_loaded.connect(lambda: (self._unticked.clear(), self.refresh()))
         self.refresh()
 

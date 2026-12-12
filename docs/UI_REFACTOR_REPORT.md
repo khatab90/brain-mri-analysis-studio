@@ -1,3 +1,5 @@
+> Note (v2.0): the YOLO segmentation page described below was later replaced by the **AI Classification** page (ConvNeXt V2 Tiny + Grad-CAM). Layout rules are unchanged.
+
 # UI/UX Refactor — Change Report
 
 Scope: usability and responsive-layout refactor of the existing application. The processing

@@ -4,8 +4,8 @@
 # Build:   build_tools\build_windows.bat         (recommended)
 #    or:   pyinstaller --noconfirm --clean build_tools\BrainMRIAnalysisStudio.spec
 #
-# Set BMAS_EXCLUDE_AI=1 to produce a lightweight DIP-only build without PyTorch/Ultralytics
-# (the app then reports "AI libraries missing" on the YOLO page instead of crashing).
+# Set BMAS_EXCLUDE_AI=1 to produce a lightweight DIP-only build without PyTorch/timm
+# (the app then reports "AI libraries missing" on the AI Classification page instead of crashing).
 import os
 from PyInstaller.utils.hooks import collect_all, collect_data_files, collect_submodules
 
@@ -23,18 +23,17 @@ excludes = [
     "tkinter", "PyQt5", "PyQt6", "IPython", "jupyter", "notebook", "tensorboard", "pytest",
     "PySide6.QtWebEngineCore", "PySide6.QtWebEngineWidgets", "PySide6.Qt3DCore", "PySide6.QtQuick3D",
     "PySide6.QtMultimedia", "PySide6.QtCharts", "PySide6.QtDataVisualization", "PySide6.QtPdf",
-    "sklearn", "skimage",          # not used by the application
+    "sklearn", "skimage", "ultralytics",   # not used by the application
 ]
 
 if EXCLUDE_AI:
-    excludes += ["torch", "torchvision", "ultralytics", "triton", "polars", "scipy", "pandas"]
+    excludes += ["torch", "torchvision", "timm", "triton", "polars", "scipy", "pandas"]
 else:
-    # Ultralytics needs its YAML configs and must be able to un-pickle every module class
-    datas += collect_data_files("ultralytics")
-    hiddenimports += collect_submodules("ultralytics")
-    # torchvision registers its compiled operators (NMS used by YOLO) from torchvision/_C.pyd at
-    # import time; collect the package completely and keep its .py sources on disk so the
-    # extension is found next to them in the frozen app.
+    # timm builds the ConvNeXt V2 network (no download: pretrained=False); collect every model module
+    hiddenimports += collect_submodules("timm")
+    # torchvision (resize used by the classifier's preprocessing) registers its compiled operators
+    # from torchvision/_C.pyd at import time; collect the package completely and keep its .py
+    # sources on disk so the extension is found next to them in the frozen app.
     tv_datas, tv_bins, tv_hidden = collect_all("torchvision")
     datas += tv_datas
     binaries += tv_bins

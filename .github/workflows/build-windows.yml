@@ -31,22 +31,19 @@ jobs:
           pip install torch torchvision --index-url https://download.pytorch.org/whl/cpu
           pip install -r requirements.txt -r requirements-dev.txt
 
-      - name: Get pretrained weights (if not committed)
+      - name: Check the classifier weights
         shell: pwsh
         run: |
-          $w = "models/yolov11-seg-brain.pt"
-          if (-not (Test-Path $w)) {
-            Invoke-WebRequest -Uri "https://huggingface.co/shahriarhd/brain-scan-ai-yolov11-seg/resolve/main/yolov11-seg-brain.pt" -OutFile $w
-          }
+          $w = "models/convnextv2_brain_tumor_fp16.pt"
+          if (-not (Test-Path $w)) { throw "$w is missing — run the 'Prepare ConvNeXt classifier' workflow first" }
           $h = (Get-FileHash $w -Algorithm SHA256).Hash.ToLower()
           Write-Host "SHA-256: $h"
-          if ($h -ne "939076ddf87de86d537b7609a2f5c7f3d1c5256445dc0be73c3f838b0c386fa4") {
-            Write-Warning "Weights hash differs from the file verified during development."
-          }
+          $expected = (Get-Content docs/CLASSIFIER_CHECK.json -Raw | ConvertFrom-Json).fp16_sha256
+          if ($h -ne $expected) { throw "Weights hash differs from the verified file ($expected)" }
 
       - name: Run tests
         env:
-          BRAIN_MRI_TEST_IMAGE: sample_data/lgg_examples/TCGA_HT_7473_19970826_16.tif
+          BRAIN_MRI_TEST_IMAGE: sample_data/classification_examples/glioma_Te-gl_349.jpg
           # headless Qt has no font database on Windows; give it the real system fonts (Segoe UI)
           QT_QPA_FONTDIR: C:\Windows\Fonts
         run: python -m pytest -q tests
@@ -59,7 +56,7 @@ jobs:
         run: |
           $d = "dist/BrainMRIAnalysisStudio"
           New-Item -ItemType Directory -Force "$d/models" | Out-Null
-          Copy-Item models/yolov11-seg-brain.pt, models/README.txt "$d/models/"
+          Copy-Item models/convnextv2_brain_tumor_fp16.pt, models/README.txt "$d/models/"
           Copy-Item -Recurse sample_data "$d/sample_data"
           Copy-Item README.md "$d/"
 
@@ -73,8 +70,9 @@ jobs:
         shell: pwsh
         run: |
           $p = Start-Process -FilePath "dist/BrainMRIAnalysisStudio/BrainMRIAnalysisStudio.exe" `
-               -ArgumentList "--self-test", "sample_data/lgg_examples/TCGA_HT_7473_19970826_16.tif" -Wait -PassThru
+               -ArgumentList "--self-test", "sample_data/classification_examples/glioma_Te-gl_349.jpg" -Wait -PassThru
           Get-Content "$env:APPDATA/BrainMRIAnalysisStudio/self_test.log"
+          if (-not (Select-String -Path "$env:APPDATA/BrainMRIAnalysisStudio/self_test.log" -Pattern "prediction Glioma 93\.")) { throw "packaged classifier did not reproduce the expected prediction (Glioma 93.x %)" }
           if ($p.ExitCode -ne 0) { throw "Self-test failed (exit code $($p.ExitCode))" }
 
       - name: Package (self-extracting EXE + zip) and test the archives
@@ -110,9 +108,10 @@ jobs:
           $exe = "C:/BrainMRI-test/BrainMRIAnalysisStudio/BrainMRIAnalysisStudio.exe"
           if (-not (Test-Path "C:/BrainMRI-test/BrainMRIAnalysisStudio/_internal/ucrtbase.dll")) { Write-Host "note: ucrtbase.dll not bundled (system copy used)" }
           Remove-Item "$env:APPDATA/BrainMRIAnalysisStudio/self_test.log" -ErrorAction SilentlyContinue
-          $img = "C:/BrainMRI-test/BrainMRIAnalysisStudio/sample_data/lgg_examples/TCGA_HT_7473_19970826_16.tif"
+          $img = "C:/BrainMRI-test/BrainMRIAnalysisStudio/sample_data/classification_examples/glioma_Te-gl_349.jpg"
           $p = Start-Process -FilePath $exe -ArgumentList "--self-test", $img -Wait -PassThru
           Get-Content "$env:APPDATA/BrainMRIAnalysisStudio/self_test.log"
+          if (-not (Select-String -Path "$env:APPDATA/BrainMRIAnalysisStudio/self_test.log" -Pattern "prediction Glioma 93\.")) { throw "packaged classifier did not reproduce the expected prediction (Glioma 93.x %)" }
           if ($p.ExitCode -ne 0) { throw "Self-test of the extracted copy failed (exit code $($p.ExitCode))" }
 
       - name: Run the self-extracting EXE silently and self-test that copy
@@ -123,9 +122,10 @@ jobs:
           if ($x.ExitCode -ne 0) { throw "self-extraction failed (exit code $($x.ExitCode))" }
           Remove-Item "$env:APPDATA/BrainMRIAnalysisStudio/self_test.log" -ErrorAction SilentlyContinue
           $exe = "C:/BrainMRI-sfx/BrainMRIAnalysisStudio/BrainMRIAnalysisStudio.exe"
-          $img = "C:/BrainMRI-sfx/BrainMRIAnalysisStudio/sample_data/lgg_examples/TCGA_HT_7473_19970826_16.tif"
+          $img = "C:/BrainMRI-sfx/BrainMRIAnalysisStudio/sample_data/classification_examples/glioma_Te-gl_349.jpg"
           $p = Start-Process -FilePath $exe -ArgumentList "--self-test", $img -Wait -PassThru
           Get-Content "$env:APPDATA/BrainMRIAnalysisStudio/self_test.log"
+          if (-not (Select-String -Path "$env:APPDATA/BrainMRIAnalysisStudio/self_test.log" -Pattern "prediction Glioma 93\.")) { throw "packaged classifier did not reproduce the expected prediction (Glioma 93.x %)" }
           if ($p.ExitCode -ne 0) { throw "Self-test of the self-extracted copy failed (exit code $($p.ExitCode))" }
 
       - name: Publish GitHub Release

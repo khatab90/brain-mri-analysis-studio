@@ -150,7 +150,7 @@ STAGES: tuple[Stage, ...] = (
     Stage("threshold", 6, "Thresholding", "threshold", ("binary_threshold", "otsu")),
     Stage("morphology", 7, "Morphological Operations", "morphology", ("erosion", "dilation", "opening", "closing")),
     Stage("components", 8, "Connected Components", "components", ("connected_components",)),
-    Stage("yolo", 9, "YOLO Segmentation", "ai", page="yolo"),
+    Stage("ai", 9, "AI Classification", "ai", page="ai"),
     Stage("results", 10, "Results and Evaluation", "results", page="results"),
 )
 STAGE_BY_ID = {s.id: s for s in STAGES}

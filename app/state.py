@@ -10,12 +10,12 @@ from PySide6.QtCore import QObject, Signal
 from app.settings import AppSettings
 from core.history import HistoryEntry, ProcessingHistory
 from core.image_loader import LoadedImage, load_image
-from core.segmentation import ModelManager, ModelState, SegmentationResult
+from core.classification import ClassificationResult, ModelManager, ModelState
 
 
 @dataclass
-class SegmentationRun:
-    result: SegmentationResult          # raw inference (at inference confidence)
+class ClassificationRun:
+    result: ClassificationResult        # class probabilities + Grad-CAM
     source_label: str                   # which image was given to the model
     source_image: np.ndarray            # that image (for overlay rendering)
 
@@ -24,7 +24,7 @@ class AppState(QObject):
     image_loaded = Signal()
     history_changed = Signal()
     working_changed = Signal()
-    segmentation_changed = Signal()
+    classification_changed = Signal()
     stats_changed = Signal()
     model_changed = Signal()
     settings_changed = Signal(str)
@@ -36,8 +36,8 @@ class AppState(QObject):
         self.image: LoadedImage | None = None
         self.history = ProcessingHistory()
         self.model = ModelManager()
-        self.segmentation: SegmentationRun | None = None
-        self.display_conf: float = float(settings.get("yolo_confidence"))
+        self.classification: ClassificationRun | None = None
+        self.true_label: str = ""          # optional known class of the image, chosen by the user
         self.ground_truth: np.ndarray | None = None
         self.ground_truth_name: str = ""
         self.evaluation: dict[str, str] | None = None   # only set when a ground-truth mask was used
@@ -45,14 +45,15 @@ class AppState(QObject):
         # session statistics (real counters, start at zero each session)
         self.images_loaded = 0
         self.operations_run = 0
-        self.segmentations_run = 0
+        self.classifications_run = 0
 
     # ---------- image ----------
     def open_image(self, path: str) -> LoadedImage:
         img = load_image(path)            # raises ImageValidationError with a clear message
         self.image = img
         self.history.clear()
-        self.segmentation = None
+        self.classification = None
+        self.true_label = ""
         self.ground_truth = None
         self.ground_truth_name = ""
         self.evaluation = None
@@ -62,7 +63,7 @@ class AppState(QObject):
         self.image_loaded.emit()
         self.history_changed.emit()
         self.working_changed.emit()
-        self.segmentation_changed.emit()
+        self.classification_changed.emit()
         self.stats_changed.emit()
         return img
 
@@ -102,20 +103,25 @@ class AppState(QObject):
         self.history_changed.emit()
         self.working_changed.emit()
 
-    # ---------- segmentation ----------
-    def set_segmentation(self, run: SegmentationRun) -> None:
-        self.segmentation = run
-        self.segmentations_run += 1
-        self.evaluation = None   # a new prediction invalidates a previous evaluation
-        self.evaluation_note = ""
-        self.segmentation_changed.emit()
+    # ---------- classification ----------
+    def set_classification(self, run: ClassificationRun) -> None:
+        self.classification = run
+        self.classifications_run += 1
+        self.classification_changed.emit()
         self.stats_changed.emit()
 
-    def displayed_segmentation(self) -> SegmentationResult | None:
-        if not self.segmentation:
+    def set_true_label(self, label: str) -> None:
+        self.true_label = label
+        self.classification_changed.emit()
+
+    def cam_overlay(self) -> np.ndarray | None:
+        from core.classification import render_overlay
+        run = self.classification
+        if run is None:
             return None
-        r = self.segmentation.result
-        return r.filtered(self.display_conf) if self.display_conf > r.conf_threshold else r
+        st = self.settings
+        return render_overlay(run.source_image, run.result, float(st.get("cam_opacity")),
+                              bool(st.get("cam_outline")), float(st.get("cam_level")))
 
     def model_state(self) -> ModelState:
         return self.model.state
@@ -134,12 +140,13 @@ class AppState(QObject):
             e = self.history.latest_for_stage(stage)
             if e is not None and e.output is not None:
                 out.append((f"{label} — {e.op_name}", "dip", e.output))
-        seg = self.displayed_segmentation()
-        if seg is not None and self.segmentation is not None:
-            from core.segmentation import binary_mask_image, render_overlay
-            opacity = float(self.settings.get("mask_opacity"))
-            out.append(("YOLO11 predicted mask (AI)", "ai", binary_mask_image(seg)))
-            out.append(("YOLO11 overlay (AI)", "ai", render_overlay(self.segmentation.source_image, seg, opacity)))
+        run = self.classification
+        if run is not None and run.result.cam is not None:
+            from core.classification import heatmap_image
+            r = run.result
+            out.append((f"Grad-CAM heatmap — {r.pred_label} (AI)", "ai", heatmap_image(r.cam)))
+            out.append((f"ConvNeXt overlay — {r.pred_label} {r.confidence * 100:.1f} % (AI)", "ai",
+                        self.cam_overlay()))
         return out
 
     def all_history_results(self) -> list[tuple[str, str, np.ndarray]]:

@@ -56,7 +56,7 @@ EXPLANATIONS: dict[str, Explanation] = {
         "Changes the pixel grid size. New pixel values are estimated from neighbours by interpolation.",
         "Scale s = new / old.  Bilinear: f(x,y) ≈ weighted mean of the 4 nearest pixels;\n"
         "Bicubic: 16 neighbours; Area: average over the source area (anti-aliasing when shrinking).",
-        "Standardizes image size (e.g. 256 × 256 for the YOLO model) and reduces computation.",
+        "Standardizes image size (e.g. 224 × 224 for the ConvNeXt classifier) and reduces computation.",
         "Down-sampling loses fine detail and can cause aliasing; up-sampling cannot add information "
         "and produces smoothness (bilinear/bicubic) or blockiness (nearest).",
         [("Width / Height", "Target size in pixels."),
@@ -226,21 +226,24 @@ EXPLANATIONS: dict[str, Explanation] = {
          ("Boxes / labels", "Drawing options only.")],
         "A labelled colour image and a table of regions. These are connected regions — not tumour detections.",
     ),
-    "yolo": Explanation(
-        "YOLO11 Instance Segmentation (pretrained)",
-        "A single-stage convolutional neural network that predicts bounding boxes, class scores and "
-        "per-instance mask coefficients in one forward pass. Masks are linear combinations of prototype "
-        "masks: M = σ(P · c), cropped to the predicted box.",
-        "Final mask = σ(Σ_k c_k · P_k) > 0.5;  detections kept if confidence ≥ threshold, overlaps "
-        "removed by Non-Maximum Suppression (IoU).",
-        "Learned features can separate lesion regions that simple intensity thresholds cannot, "
-        "because tumour tissue may share intensities with healthy structures.",
-        "Produces zero or more predicted regions labelled with the model's single class ('tumor') "
-        "and a confidence score. It is a model prediction, not a ground truth or a diagnosis.",
-        [("Confidence threshold", "Minimum score for a detection to be shown."),
-         ("Mask opacity", "Display only — how strongly the mask is blended onto the image."),
-         ("Inference size", "The model was trained at 256 × 256; images are resized internally.")],
-        "Predicted masks with confidence values, or a clear statement that no region was detected.",
+    "ai": Explanation(
+        "ConvNeXt V2 Tiny Image Classification (fine-tuned)",
+        "A convolutional neural network with four stages of depthwise 7×7 convolutions, LayerNorm, "
+        "an inverted-bottleneck MLP and Global Response Normalization (GRN). Global average pooling and a "
+        "linear layer give one score (logit) per class; softmax turns the scores into probabilities.",
+        "p_k = exp(z_k) / Σ_j exp(z_j);  prediction = argmax_k p_k.  "
+        "Grad-CAM: α_c = mean over (x, y) of ∂z_pred/∂A_c,  map = ReLU(Σ_c α_c · A_c), "
+        "upsampled to the image and scaled to 0–1.",
+        "Learned features capture texture, shape and location patterns that separate glioma, meningioma and "
+        "pituitary tumours from normal slices — something intensity thresholds cannot do.",
+        "Four class probabilities (glioma, meningioma, no tumour, pituitary tumour) for the WHOLE slice, plus "
+        "an optional Grad-CAM heatmap of the regions that drove the decision. It does not outline the tumour, "
+        "and it is a model prediction, not a diagnosis.",
+        [("Input image", "Original slice recommended — the model was trained on unprocessed images."),
+         ("Grad-CAM", "Adds the attention heatmap (one extra backward pass)."),
+         ("Outline ≥ level", "Draws the border of the high-attention area — still not a tumour boundary."),
+         ("Opacity", "Display only — how strongly the heatmap is blended onto the image.")],
+        "Predicted class with its confidence, all four probabilities, and the Grad-CAM heatmap / overlay.",
     ),
 }
 

@@ -10,12 +10,12 @@ from utils.paths import default_export_dir, user_data_dir
 DEFAULTS: dict[str, Any] = {
     "theme": "Dark Medical Studio",
     "display_mode": "Side by side",          # kept for compatibility (no longer shown in Settings)
-    "yolo_confidence": 0.25,
-    "yolo_iou": 0.70,
-    "yolo_imgsz": 256,
-    "mask_opacity": 0.45,
+    "gradcam": True,                          # explain predictions with Grad-CAM
+    "cam_opacity": 0.45,
+    "cam_outline": False,                     # outline the high-attention area
+    "cam_level": 0.5,
     "device": "auto",                         # auto | cpu
-    "model_dir": "",
+    "model_dir": "",                          # a .pt file or a folder containing it
     "export_dir": str(default_export_dir()),
     "live_preview": True,
     "show_education": True,

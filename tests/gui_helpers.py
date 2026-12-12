@@ -39,11 +39,11 @@ def wait_until(cond, timeout: float = 30.0) -> bool:
 
 def wait_pools(timeout: float = 60.0) -> None:
     from workers.processing_worker import processing_pool
-    from workers.yolo_worker import yolo_pool
+    from workers.model_worker import model_pool
     end = time.time() + timeout
     while time.time() < end:
         QApplication.processEvents()
-        if all(p.activeThreadCount() == 0 for p in (QThreadPool.globalInstance(), processing_pool(), yolo_pool())):
+        if all(p.activeThreadCount() == 0 for p in (QThreadPool.globalInstance(), processing_pool(), model_pool())):
             wait(80)
             return
         time.sleep(0.01)

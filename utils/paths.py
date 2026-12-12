@@ -7,9 +7,9 @@ from pathlib import Path
 
 APP_NAME = "BrainMRIAnalysisStudio"
 APP_DISPLAY_NAME = "Brain MRI Analysis Studio"
-APP_VERSION = "1.0.0"
-MODEL_FILENAME = "yolov11-seg-brain.pt"
-MODEL_REPO_URL = "https://huggingface.co/shahriarhd/brain-scan-ai-yolov11-seg"
+APP_VERSION = "2.0.0"
+MODEL_FILENAME = "convnextv2_brain_tumor_fp16.pt"
+MODEL_SOURCE = "ConvNeXt V2 Tiny fine-tuned by the project owner (Google Colab, 3 Kaggle datasets)"
 
 
 def is_frozen() -> bool:
@@ -58,7 +58,7 @@ def candidate_model_paths(custom_dir: str | None = None) -> list[Path]:
     paths: list[Path] = []
     if custom_dir:
         p = Path(custom_dir)
-        paths.append(p if p.suffix.lower() == ".pt" else p / MODEL_FILENAME)
+        paths.append(p if p.suffix.lower() in (".pt", ".pth") else p / MODEL_FILENAME)
     paths.append(app_dir() / "models" / MODEL_FILENAME)
     paths.append(resource_dir() / "models" / MODEL_FILENAME)
     # de-duplicate while preserving order

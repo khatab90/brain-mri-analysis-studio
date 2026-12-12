@@ -7,14 +7,14 @@ from pathlib import Path
 
 from PySide6.QtCore import Qt, QUrl
 from PySide6.QtGui import QDesktopServices
-from PySide6.QtWidgets import (QComboBox, QDoubleSpinBox, QFileDialog, QFormLayout, QHBoxLayout, QLineEdit,
+from PySide6.QtWidgets import (QCheckBox, QComboBox, QDoubleSpinBox, QFileDialog, QFormLayout, QHBoxLayout, QLineEdit,
                                QMessageBox, QSizePolicy, QVBoxLayout, QWidget)
 
 from app import theme
 from app.state import AppState
-from core.segmentation import ModelState
+from core.classification import REPORTED_TEST, ModelState
 from ui.widgets.common import Card, button, label, set_role
-from utils.paths import APP_DISPLAY_NAME, APP_VERSION, MODEL_FILENAME, MODEL_REPO_URL, candidate_model_paths, \
+from utils.paths import APP_DISPLAY_NAME, APP_VERSION, MODEL_FILENAME, MODEL_SOURCE, candidate_model_paths, \
     user_data_dir
 
 
@@ -50,7 +50,7 @@ class SettingsPage(QWidget):
         col.addWidget(label("Saved automatically on this computer. The application works offline.", "hint", wrap=True))
 
         # --- model ---
-        mc = Card("YOLO model", icon_name="cpu", margins=14, spacing=8)
+        mc = Card("AI model — ConvNeXt V2 Tiny", icon_name="cpu", margins=14, spacing=8)
         self.model_badge = label("", "badge-info")
         mc.header.addWidget(self.model_badge)
         from ui.widgets.responsive import ElidedLabel
@@ -61,17 +61,17 @@ class SettingsPage(QWidget):
         f = _form()
         prow = QHBoxLayout()
         self.model_dir = QLineEdit(st.get("model_dir"))
-        self.model_dir.setPlaceholderText("Default: the models folder next to the application")
+        self.model_dir.setPlaceholderText("Default: models folder next to the application")
         self.model_dir.setReadOnly(True)
         self.model_dir.setMinimumWidth(120)
         prow.addWidget(self.model_dir, 1)
         b = button("Browse…", "open")
-        b.clicked.connect(self._pick_model_dir)
+        b.clicked.connect(self._pick_model_file)
         prow.addWidget(b)
         b2 = button("Default")
         b2.clicked.connect(lambda: self._set_model_dir(""))
         prow.addWidget(b2)
-        f.addRow(label("Model folder", "key"), prow)
+        f.addRow(label("Weights file", "key"), prow)
         self.device = QComboBox()
         self.device.addItems(["Automatic (GPU if CUDA is available)", "CPU only"])
         self.device.setCurrentIndex(0 if st.get("device") == "auto" else 1)
@@ -109,18 +109,16 @@ class SettingsPage(QWidget):
         eb.clicked.connect(self._pick_export)
         erow.addWidget(eb)
         f2.addRow(label("Output folder", "key"), erow)
-        self.conf = QDoubleSpinBox()
-        self.conf.setRange(0.01, 0.95)
-        self.conf.setSingleStep(0.05)
-        self.conf.setValue(float(st.get("yolo_confidence")))
-        self.conf.valueChanged.connect(lambda v: st.set("yolo_confidence", round(v, 2)))
-        f2.addRow(label("Default confidence threshold", "key"), self.conf)
+        self.cam = QCheckBox("Explain predictions with Grad-CAM")
+        self.cam.setChecked(bool(st.get("gradcam")))
+        self.cam.toggled.connect(lambda v: st.set("gradcam", bool(v)))
+        f2.addRow(label("Explanation", "key"), self.cam)
         self.opacity = QDoubleSpinBox()
         self.opacity.setRange(0.0, 1.0)
         self.opacity.setSingleStep(0.05)
-        self.opacity.setValue(float(st.get("mask_opacity")))
-        self.opacity.valueChanged.connect(lambda v: st.set("mask_opacity", round(v, 2)))
-        f2.addRow(label("Default mask opacity", "key"), self.opacity)
+        self.opacity.setValue(float(st.get("cam_opacity")))
+        self.opacity.valueChanged.connect(lambda v: st.set("cam_opacity", round(v, 2)))
+        f2.addRow(label("Heatmap opacity", "key"), self.opacity)
         pc.add_layout(f2)
         pc.finish()
         mc.finish()
@@ -128,9 +126,9 @@ class SettingsPage(QWidget):
         col.addLayout(cards)
 
         about = label(f"{APP_DISPLAY_NAME} {APP_VERSION} · Python {platform.python_version()} · PySide6 {_ver('PySide6')} · "
-                      f"Ultralytics {_ver('ultralytics')} · PyTorch {_ver('torch')}. Ultralytics and the model are "
-                      "AGPL-3.0. Academic use — not a medical device.", "hint", wrap=True, selectable=True)
-        about.setToolTip(f"Model source: {MODEL_REPO_URL}\nSettings file: {user_data_dir() / 'settings.json'}")
+                      f"PyTorch {_ver('torch')} · timm {_ver('timm')}. Classifier: {MODEL_SOURCE}. Academic use — "
+                      "not a medical device.", "hint", wrap=True, selectable=True)
+        about.setToolTip(f"Settings file: {user_data_dir() / 'settings.json'}")
         col.addWidget(about)
         rrow = QHBoxLayout()
         rrow.addStretch(1)
@@ -154,14 +152,14 @@ class SettingsPage(QWidget):
         self.model_badge.setText(m.state.value)
         set_role(self.model_badge, role)
         found = m.locate(s.settings.get("model_dir") or None)
-        names = list(m.info.class_names.values())
-        cls = ", ".join(names) if len(names) <= 3 else f"{len(names)} classes"
         if m.state == ModelState.READY:
-            msg, path = f"Loaded on {m.info.device_name} — class: {cls}", str(found or "")
+            msg = (f"Loaded on {m.info.device_name} — 4 classes, {m.info.params_m:.1f} M parameters, reported test "
+                   f"accuracy {REPORTED_TEST['accuracy'] * 100:.1f} %")
+            path = str(found or m.info.weights_path or "")
         elif found:
             msg, path = (m.message.splitlines()[0] if m.message else "Weights found."), str(found)
         else:
-            msg, path = f"{MODEL_FILENAME} not found — choose its folder below.", f"Download: {MODEL_REPO_URL}"
+            msg, path = f"{MODEL_FILENAME} not found — choose the weights file below.", "Any ConvNeXt V2 best.pt from the training run also works."
         self.model_msg.setText(msg)
         self.model_path.setText(path)
         for lbl in (self.model_msg, self.model_path):
@@ -180,10 +178,11 @@ class SettingsPage(QWidget):
             self.load_model()          # apply the new device immediately (no confirmation needed)
         self.refresh()
 
-    def _pick_model_dir(self) -> None:
-        d = QFileDialog.getExistingDirectory(self, "Folder containing " + MODEL_FILENAME, self.model_dir.text())
-        if d:
-            self._set_model_dir(d)
+    def _pick_model_file(self) -> None:
+        f, _ = QFileDialog.getOpenFileName(self, "ConvNeXt V2 weights file", self.model_dir.text(),
+                                           "PyTorch checkpoint (*.pt *.pth)")
+        if f:
+            self._set_model_dir(f)
 
     def _set_model_dir(self, d: str) -> None:
         self.model_dir.setText(d)
@@ -193,7 +192,8 @@ class SettingsPage(QWidget):
 
     def _open_models_folder(self) -> None:
         from utils.paths import app_dir
-        d = Path(self.state.settings.get("model_dir") or (app_dir() / "models"))
+        md = self.state.settings.get("model_dir")
+        d = Path(md).parent if md and Path(md).suffix.lower() in (".pt", ".pth") else Path(md or (app_dir() / "models"))
         d.mkdir(parents=True, exist_ok=True)
         QDesktopServices.openUrl(QUrl.fromLocalFile(str(d)))
 
@@ -211,8 +211,8 @@ class SettingsPage(QWidget):
         self.state.settings.reset()
         st = self.state.settings
         self.theme.setCurrentText(st.get("theme"))
-        self.conf.setValue(float(st.get("yolo_confidence")))
-        self.opacity.setValue(float(st.get("mask_opacity")))
+        self.cam.setChecked(bool(st.get("gradcam")))
+        self.opacity.setValue(float(st.get("cam_opacity")))
         self.device.setCurrentIndex(0)
         self.model_dir.setText("")
         self.export_dir.setText(st.get("export_dir"))

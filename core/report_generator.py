@@ -2,8 +2,8 @@
 
 The report separates three kinds of information clearly:
   1. traditional image-processing results,
-  2. model predictions (YOLO) — never presented as ground truth,
-  3. ground-truth-based evaluation (only if a reference mask was supplied).
+  2. model predictions (ConvNeXt V2 classifier) — never presented as ground truth or diagnosis,
+  3. ground-truth-based evaluation of DIP masks (only if a reference mask was supplied).
 """
 from __future__ import annotations
 
@@ -63,10 +63,9 @@ class ReportData:
     images: list[ReportImage] = field(default_factory=list)
     model_info: dict[str, str] | None = None
     model_state: str = ""
-    segmentation: dict[str, str] | None = None         # summary values
-    detections: list[dict[str, str]] = field(default_factory=list)
-    measurements: dict[str, str] = field(default_factory=dict)
-    evaluation: dict[str, str] | None = None           # only with ground truth
+    classification: dict[str, str] | None = None       # summary values
+    probabilities: list[dict[str, str]] = field(default_factory=list)
+    evaluation: dict[str, str] | None = None           # only with a ground-truth mask
     evaluation_note: str = ""
     histogram_png: bytes | None = None
     generated: _dt.datetime = field(default_factory=_dt.datetime.now)
@@ -130,7 +129,7 @@ def generate_report(path: str | Path, data: ReportData) -> Path:
 
     story: list[Any] = []
     story.append(Paragraph(APP_DISPLAY_NAME, h1))
-    story.append(Paragraph("Digital Image Processing &amp; YOLO11 Segmentation — Analysis Report", base))
+    story.append(Paragraph("Digital Image Processing &amp; ConvNeXt V2 Tumour Classification — Analysis Report", base))
     story.append(Spacer(1, 4))
     story.append(Paragraph(
         f"Generated: {data.generated:%Y-%m-%d %H:%M:%S} · Application version {APP_VERSION}", small))
@@ -158,32 +157,30 @@ def generate_report(path: str | Path, data: ReportData) -> Path:
         img.drawWidth, img.drawHeight = width * 0.85, width * 0.85 * ratio
         story.append(KeepTogether([img, Paragraph("Grayscale histogram: original vs. final processed image", cap)]))
 
-    story.append(Paragraph("3. YOLO model information", h2))
+    story.append(Paragraph("3. AI model information", h2))
     if data.model_info:
         story.append(kv_table(data.model_info))
+        story.append(Paragraph("The classifier was fine-tuned on three public Kaggle brain-MRI datasets "
+                               "(4 classes). It assigns ONE class to the whole slice; it does not outline the "
+                               "tumour. Images unlike its training data (other MRI sequences, other scanners) may "
+                               "be classified unreliably.", small))
     else:
         story.append(Paragraph(f"Model not available: {_esc(data.model_state or 'not loaded')}.", base))
 
-    story.append(Paragraph("4. Segmentation results (model prediction)", h2))
-    if data.segmentation:
-        story.append(kv_table(data.segmentation))
-        if data.detections:
+    story.append(Paragraph("4. Classification result (model prediction)", h2))
+    if data.classification:
+        story.append(kv_table(data.classification))
+        if data.probabilities:
             story.append(Spacer(1, 4))
-            rows = [[d["id"], d["class"], d["confidence"], d["area"], d["box"]] for d in data.detections]
-            story.append(grid_table(["#", "Class", "Confidence", "Mask area (px)", "Box (x1, y1, x2, y2)"],
-                                    rows, [0.06, 0.16, 0.16, 0.2, 0.42]))
+            rows = [[p["class"], p["probability"]] for p in data.probabilities]
+            story.append(grid_table(["Class", "Probability"], rows, [0.5, 0.5]))
+        story.append(Paragraph("Probabilities are the model's softmax output, not a clinical likelihood. The Grad-CAM "
+                               "map shows which regions increased the score of the predicted class; it is an "
+                               "explanation aid, not a segmentation.", small))
     else:
-        story.append(Paragraph("YOLO segmentation was not run for this image.", base))
+        story.append(Paragraph("The classifier was not run for this image.", base))
 
-    story.append(Paragraph("5. Available measurements", h2))
-    if data.measurements:
-        story.append(kv_table(data.measurements))
-        story.append(Paragraph("“Predicted Mask Area Percentage” is the share of image pixels covered by the "
-                               "predicted mask. It is not a tumour volume or a clinical measurement.", small))
-    else:
-        story.append(Paragraph("No measurable predicted mask is available.", base))
-
-    story.append(Paragraph("6. Ground-truth-based evaluation", h2))
+    story.append(Paragraph("5. Ground-truth-based evaluation (DIP segmentation)", h2))
     if data.evaluation:
         story.append(kv_table(data.evaluation))
     story.append(Paragraph(_esc(data.evaluation_note) if data.evaluation_note else
@@ -192,7 +189,7 @@ def generate_report(path: str | Path, data: ReportData) -> Path:
 
     if data.images:
         story.append(PageBreak())
-        story.append(Paragraph("7. Selected output images", h2))
+        story.append(Paragraph("6. Selected output images", h2))
         col_w = (width - 0.6 * cm) / 2
         cells, row = [], []
         for ri in data.images:

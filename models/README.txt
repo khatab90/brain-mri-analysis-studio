@@ -1,14 +1,17 @@
-Place the pretrained weights file here:
+Classifier weights used by the application:
 
-    yolov11-seg-brain.pt
+    convnextv2_brain_tumor_fp16.pt
 
-Download it once from:
-    https://huggingface.co/shahriarhd/brain-scan-ai-yolov11-seg
-    (Files and versions -> yolov11-seg-brain.pt)
+Model: ConvNeXt V2 Tiny (timm "convnextv2_tiny", ImageNet-22k/1k pretrained), fine-tuned by the project
+owner in Google Colab on three public Kaggle brain-MRI datasets. 4 classes: glioma, meningioma,
+no tumour, pituitary tumour. Input 224 x 224 (grayscale slice padded to a square, repeated to 3 channels).
+Best epoch chosen on validation macro-F1. Reported test accuracy of the training run: 98.08 %
+(1,042 de-duplicated test images).
 
-Model facts (from the model card): YOLO11m-seg, one class "tumor", trained at 256 x 256 on the
-Kaggle LGG brain MRI segmentation dataset. License AGPL-3.0. Research/educational prototype - not
-a medical device.
+This file holds exactly the weights of the training run's best.pt, stored as float16 to halve the size;
+the application loads them as float32. docs/CLASSIFIER_CHECK.md shows the check that the copy and the
+application's preprocessing reproduce the training run's predictions.
 
-The application never downloads the model automatically. After the file is here, it works offline.
-You can also select another folder in Settings -> Model directory.
+You may also select the original best.pt from the training run in Settings -> Weights file.
+The application never trains the model and never downloads anything; it works offline.
+Research/educational prototype - not a medical device.

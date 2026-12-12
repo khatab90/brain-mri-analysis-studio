@@ -9,7 +9,7 @@ from PySide6.QtWidgets import (QFrame, QHBoxLayout, QLabel, QListWidget, QListWi
                                QSizePolicy, QVBoxLayout, QWidget)
 
 from app.state import AppState
-from core.segmentation import ModelState
+from core.classification import ModelState
 from ui.widgets.common import Banner, Card, StatCard, button, label, set_role
 from ui.widgets.icons import logo_pixmap
 from ui.widgets.responsive import ElidedLabel, FlowGrid
@@ -19,8 +19,8 @@ from utils.validators import SUPPORTED_EXTENSIONS
 WORKFLOW = [
     ("open", "Open an MRI image", "image", "Load PNG, JPG, BMP or TIFF"),
     ("process", "Process (optional)", "processing", "Enhance, filter, threshold"),
-    ("segment", "Run YOLO segmentation", "yolo", "Pretrained YOLO11m-seg"),
-    ("evaluate", "Evaluate", "results", "Compare, Dice / IoU with a mask"),
+    ("classify", "Classify with AI", "ai", "ConvNeXt V2 · 4 classes"),
+    ("evaluate", "Evaluate", "results", "Known label, Dice / IoU, compare"),
     ("export", "Export results", "results", "Images and PDF report"),
 ]
 
@@ -80,8 +80,8 @@ class DashboardPage(QWidget):
         tl = QVBoxLayout()
         tl.setSpacing(3)
         tl.addWidget(label("Brain MRI Analysis Studio", "h1", wrap=True))
-        self.description = label("Digital Image Processing and pretrained YOLO11 tumour-region segmentation for "
-                                 "brain MRI — an academic, offline workstation.", "muted", wrap=True)
+        self.description = label("Digital Image Processing and ConvNeXt V2 brain-tumour classification (glioma, "
+                                 "meningioma, pituitary, no tumour) — an academic, offline workstation.", "muted", wrap=True)
         tl.addWidget(self.description)
         head.addLayout(tl, 1)
         lay.addLayout(head)
@@ -112,7 +112,7 @@ class DashboardPage(QWidget):
         # session statistics (real counters)
         self.st_images = StatCard("Images loaded this session", "image", compact=True)
         self.st_ops = StatCard("Processing operations applied", "process", compact=True)
-        self.st_model = StatCard("YOLO model", "cpu", compact=True)
+        self.st_model = StatCard("AI model (ConvNeXt V2)", "cpu", compact=True)
         stats = FlowGrid(min_item_width=210, max_cols=3)
         stats.set_items([self.st_images, self.st_ops, self.st_model])
         lay.addWidget(stats)
@@ -158,7 +158,7 @@ class DashboardPage(QWidget):
         lay.addWidget(self.disclaimer)
         lay.addStretch(1)
 
-        for sig in (state.stats_changed, state.model_changed, state.image_loaded, state.segmentation_changed,
+        for sig in (state.stats_changed, state.model_changed, state.image_loaded, state.classification_changed,
                     state.history_changed):
             sig.connect(self.refresh)
         state.settings_changed.connect(lambda _k: self.refresh())
@@ -193,7 +193,7 @@ class DashboardPage(QWidget):
             ModelState.READY: f"Loaded · {m.info.device_name}",
             ModelState.LOADING: "Loading weights…",
             ModelState.MISSING_WEIGHTS: "Weights file missing",
-            ModelState.MISSING_LIBRARIES: "PyTorch / Ultralytics missing",
+            ModelState.MISSING_LIBRARIES: "PyTorch / timm missing",
             ModelState.ERROR: "Could not be loaded",
             ModelState.NOT_CHECKED: "Not loaded yet",
         }[m.state]
@@ -208,11 +208,11 @@ class DashboardPage(QWidget):
         done = {
             "open": has,
             "process": s.operations_run > 0 and has,
-            "segment": s.segmentation is not None,
-            "evaluate": s.evaluation is not None,
+            "classify": s.classification is not None,
+            "evaluate": s.evaluation is not None or bool(s.true_label and s.classification),
             "export": s.settings.session_exports > 0,
         }
-        nxt = next((k for k in ("open", "segment", "evaluate", "export") if not done[k]), None)
+        nxt = next((k for k in ("open", "classify", "evaluate", "export") if not done[k]), None)
         for k, st in self.steps.items():
             st.set_state(done[k], k == nxt)
 

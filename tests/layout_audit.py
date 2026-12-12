@@ -130,7 +130,7 @@ def audit_page(page: QWidget, top: QWidget) -> list[str]:
 def run(out_dir: Path, configs=CONFIGS, pages: list[str] | None = None, image: str | None = None,
         with_model: bool = True) -> dict:
     from tests.gui_helpers import app, make_window, wait, wait_pools, wait_until, grab
-    from core.segmentation import ModelState
+    from core.classification import ModelState
 
     out_dir.mkdir(parents=True, exist_ok=True)
     tmp = out_dir / "_settings"
@@ -181,9 +181,9 @@ def populate(win, state) -> None:
             proc.apply()
             wait_pools()
     if state.model.ready:
-        y = win.pages["yolo"]
+        y = win.pages["ai"]
         y.run_inference()
-        wait_until(lambda: state.segmentation is not None, 60)
+        wait_until(lambda: state.classification is not None, 120)
     wait(200)
 
 

@@ -11,7 +11,7 @@ PAGES = [
     ("dashboard", "Dashboard", "dashboard"),
     ("image", "Image Workspace", "image"),
     ("processing", "Image Processing", "process"),
-    ("yolo", "YOLO Segmentation", "ai"),
+    ("ai", "AI Classification", "ai"),
     ("results", "Results && Evaluation", "results"),
     ("settings", "Settings", "settings"),
 ]

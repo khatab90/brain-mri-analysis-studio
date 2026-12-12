@@ -9,17 +9,17 @@ from PySide6.QtWidgets import (QApplication, QGraphicsOpacityEffect, QHBoxLayout
 from app import theme
 from app.navigation import NavBar
 from app.state import AppState
-from core.segmentation import ModelState
+from core.classification import ModelState
 from ui.dashboard import DashboardPage
 from ui.image_workspace import ImageWorkspacePage
 from ui.processing_workspace import ProcessingPage
-from ui.yolo_analysis import YoloPage
+from ui.ai_classification import ClassificationPage
 from ui.results import ResultsPage
 from ui.settings_page import SettingsPage
 from ui.widgets.icons import refresh_icons
 from utils.paths import APP_DISPLAY_NAME, asset_path
 from utils.validators import FILE_DIALOG_FILTER
-from workers.yolo_worker import load_model_async
+from workers.model_worker import load_model_async
 
 
 class MainWindow(QMainWindow):
@@ -48,7 +48,7 @@ class MainWindow(QMainWindow):
             "dashboard": DashboardPage(state, self.navigate, self.open_image_dialog),
             "image": ImageWorkspacePage(state, self.navigate, self.open_image_dialog, self.open_image_path),
             "processing": ProcessingPage(state, self.navigate),
-            "yolo": YoloPage(state, self.navigate, self.load_model),
+            "ai": ClassificationPage(state, self.navigate, self.load_model),
             "results": ResultsPage(state, self.navigate),
             "settings": SettingsPage(state, self.navigate, self.load_model, self.change_theme),
         }
@@ -147,7 +147,7 @@ class MainWindow(QMainWindow):
             s.model_changed.emit()
             return
         s.model.state = ModelState.LOADING
-        s.model.message = "Loading model (importing PyTorch / Ultralytics)…"
+        s.model.message = "Loading model (importing PyTorch / timm)…"
         s.model_changed.emit()
 
         def done(_info, _ms):
@@ -178,7 +178,7 @@ class MainWindow(QMainWindow):
             self.sb_image.setText("No image loaded")
             self.sb_working.setText("")
         m = s.model
-        self.sb_model.setText(f"YOLO: {m.state.value}")
+        self.sb_model.setText(f"ConvNeXt: {m.state.value}")
         self.sb_device.setText(f"Device: {m.info.device_name}" if m.info.device_name else "")
         txt = {
             ModelState.READY: f"● Model ready ({m.info.device_name})",

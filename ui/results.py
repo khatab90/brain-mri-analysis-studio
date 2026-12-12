@@ -10,14 +10,14 @@ from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QDialog,
                                QHeaderView, QMenu, QMessageBox, QSizePolicy, QTableWidget,
                                QTableWidgetItem, QTabWidget, QToolButton, QVBoxLayout, QWidget)
 
-from app.report_builder import IMAGE_CHOICES, build_report_data, segmentation_summary
+from app.report_builder import IMAGE_CHOICES, build_report_data, classification_summary
 from app.state import AppState
 from core.compose import compose_grid
 from core.metrics import evaluate, load_reference_mask
 from core.report_generator import generate_report, histogram_png
-from core.segmentation import binary_mask_image, render_overlay
+from core.classification import CLASSES, DISPLAY, heatmap_image
 from ui.comparison import ComparisonPage
-from ui.widgets.common import Card, KeyValueTable, button, label
+from ui.widgets.common import Card, KeyValueTable, button, label, set_role
 from ui.widgets.icons import set_icon
 from ui.widgets.image_viewer import ImageViewer
 from ui.widgets.responsive import ElidedCombo, FlowGrid
@@ -52,7 +52,7 @@ class ResultsPage(QWidget):
         self.tabs.currentChanged.connect(lambda i: self.compare.refresh() if i == 2 else None)
         self._build_export_bar()
 
-        for sig in (state.image_loaded, state.history_changed, state.segmentation_changed, state.working_changed):
+        for sig in (state.image_loaded, state.history_changed, state.classification_changed, state.working_changed):
             sig.connect(self.refresh)
         self.refresh()
 
@@ -69,8 +69,8 @@ class ResultsPage(QWidget):
         lay.setSpacing(8)
         self.t_orig = ImageViewer("Original image", placeholder="No image")
         self.t_proc = ImageViewer("Processed image", placeholder="No processing applied")
-        self.t_mask = ImageViewer("YOLO mask", placeholder="No segmentation yet")
-        self.t_over = ImageViewer("Overlay", placeholder="No segmentation yet")
+        self.t_mask = ImageViewer("Grad-CAM heatmap", placeholder="Classifier not run yet")
+        self.t_over = ImageViewer("ConvNeXt overlay", placeholder="Classifier not run yet")
         self.tiles = [self.t_orig, self.t_proc, self.t_mask, self.t_over]
         self.grid = FlowGrid(min_item_width=200, max_cols=4, spacing=10)
         self.grid.set_items(self.tiles)
@@ -84,16 +84,36 @@ class ResultsPage(QWidget):
         row.setContentsMargins(0, 10, 0, 0)
         row.setSpacing(12)
         # --- analysis summary ---
-        summ = Card("Analysis summary", icon_name="results", margins=12, spacing=6)
+        summ = Card("AI classification", icon_name="ai", margins=12, spacing=6)
         self.meas_table = KeyValueTable(key_width=130)
         summ.add(self.meas_table)
-        self.area_note = label("Predicted Mask Area Percentage = mask pixels ÷ image pixels × 100 — not a tumour "
-                               "volume or clinical measurement.", "hint", wrap=True)
+        krow = QHBoxLayout()
+        krow.addWidget(label("Known label", "key"))
+        self.true_combo = ElidedCombo()
+        self.true_combo.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
+        self.true_combo.addItem("Unknown", "")
+        for c in CLASSES:
+            self.true_combo.addItem(DISPLAY[c], c)
+        self.true_combo.setToolTip("If you know the image's real class (e.g. from the dataset folder), choose it to "
+                                   "check the prediction.")
+        self.true_combo.activated.connect(lambda i: self.state.set_true_label(self.true_combo.itemData(i) or ""))
+        krow.addWidget(self.true_combo, 1)
+        summ.add_layout(krow)
+        self.verdict = label("", "badge-ok")
+        vrow = QHBoxLayout()
+        vrow.addWidget(self.verdict)
+        vrow.addStretch(1)
+        summ.add_layout(vrow)
+        from ui.ai_classification import ProbabilityBars
+        self.prob_bars = ProbabilityBars()
+        summ.add(self.prob_bars)
+        self.area_note = label("One class for the whole slice — not a diagnosis. Probabilities are the model's "
+                               "softmax output, not clinical likelihoods.", "hint", wrap=True)
         summ.add(self.area_note)
         summ.finish()
         row.addWidget(summ, 1)
         # --- ground-truth evaluation ---
-        ev = Card("Ground-truth evaluation", icon_name="check", margins=12, spacing=6)
+        ev = Card("Ground-truth evaluation (DIP masks)", icon_name="check", margins=12, spacing=6)
         self.gt_label = label("", "muted", wrap=True)
         ev.add(self.gt_label)
         grow = QHBoxLayout()
@@ -155,11 +175,12 @@ class ResultsPage(QWidget):
         set_icon(self.export_tool, "export")
         self.export_tool.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
         self.export_tool.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
-        self.export_tool.setToolTip("Save images (processed, mask, overlay, histogram, comparison)")
+        self.export_tool.setToolTip("Save images (processed, DIP mask, Grad-CAM, histogram, comparison)")
         menu = QMenu(self.export_tool)
         self.export_actions = {}
-        for key, text in (("processed", "Processed image…"), ("mask", "Binary mask (selected prediction)…"),
-                          ("overlay", "YOLO overlay…"), ("histogram", "Histogram plot…"),
+        for key, text in (("processed", "Processed image…"), ("mask", "Binary mask (selected DIP result)…"),
+                          ("overlay", "ConvNeXt overlay…"), ("heatmap", "Grad-CAM heatmap…"),
+                          ("histogram", "Histogram plot…"),
                           ("comparison", "Comparison image…"), ("all", "Export everything to a folder")):
             if key == "all":
                 menu.addSeparator()
@@ -174,7 +195,7 @@ class ResultsPage(QWidget):
         for k, text in IMAGE_CHOICES.items():
             a = rmenu.addAction(text)
             a.setCheckable(True)
-            a.setChecked(k not in ("stages", "colored"))
+            a.setChecked(k not in ("stages", "heatmap"))
             self.include[k] = a
         self.report_tool.setMenu(rmenu)
         self.head.addWidget(self.export_tool)
@@ -217,9 +238,6 @@ class ResultsPage(QWidget):
     def _binary_sources(self) -> list[tuple[str, np.ndarray]]:
         s = self.state
         out: list[tuple[str, np.ndarray]] = []
-        res = s.displayed_segmentation()
-        if res is not None and s.segmentation is not None:
-            out.append(("YOLO predicted mask (AI)", res.union_mask()))
         for stage, name in (("threshold", "Latest thresholding result (DIP)"),
                             ("morphology", "Latest morphology result (DIP)")):
             e = s.history.latest_for_stage(stage)
@@ -233,47 +251,54 @@ class ResultsPage(QWidget):
     def refresh(self) -> None:
         s = self.state
         has = s.has_image
-        res = s.displayed_segmentation()
+        run = s.classification
         proc = s.working_image() if s.history.current >= 0 else None
-        mask = binary_mask_image(res) if res is not None and res.has_mask else None
-        over = render_overlay(s.segmentation.source_image, res, float(s.settings.get("mask_opacity"))) \
-            if res is not None and s.segmentation is not None else None
+        mask = heatmap_image(run.result.cam) if run is not None and run.result.cam is not None else None
+        over = s.cam_overlay() if run is not None else None
         self._tile_images = {id(self.t_orig): s.original, id(self.t_proc): proc, id(self.t_mask): mask,
                              id(self.t_over): over}
         self.t_orig.set_image(s.original)
         self.t_proc.set_title(f"Processed — {s.working_label()}" if proc is not None else "Processed image")
         self.t_proc.set_image(proc)
-        self.t_mask.view.set_placeholder("No region detected — no mask" if res is not None else "No segmentation yet")
+        self.t_mask.view.set_placeholder("Grad-CAM was off for this run" if run is not None else "Classifier not run yet")
+        self.t_over.set_title(f"ConvNeXt — {run.result.pred_label} {run.result.confidence * 100:.1f} %"
+                              if run is not None else "ConvNeXt overlay")
         self.t_mask.set_image(mask)
         self.t_over.set_image(over)
 
-        summary, dets, measurements = segmentation_summary(s)
+        summary, probs = classification_summary(s)
         if summary is None:
-            self.meas_table.set_data({"Status": "Run YOLO segmentation to see the analysis summary."})
+            self.meas_table.set_data({"Status": "Run the AI classifier to see its result here."})
+            self.verdict.setText("")
+            self.verdict.hide()
         else:
-            m = s.model
-            data = {"Model": "YOLO11m-seg (Brain Scan AI)",
+            data = {"Predicted class": summary["Predicted class"],
+                    "Confidence": summary["Confidence (softmax probability)"],
+                    "Second class": f"{probs[1]['class']} {probs[1]['probability']}" if len(probs) > 1 else "—",
                     "Model input": summary["Model input"],
-                    "Confidence threshold": summary["Confidence threshold"],
-                    "Detected regions": summary["Detected regions"],
-                    "Highest confidence": summary["Highest detection confidence"]}
-            if measurements:
-                data["Predicted mask area"] = f'{measurements["Predicted mask area"]}  ' \
-                                              f'({measurements["Predicted Mask Area Percentage"]})'
-            else:
-                data["Predicted mask area"] = "No valid mask — not calculated"
-            data["Inference time"] = summary["Inference time"]
-            data["Device"] = summary["Inference device"]
-            if len(dets) > 1:
-                data["All confidences"] = ", ".join(d["confidence"] for d in dets)
+                    "Inference time": summary["Inference time"],
+                    "Device": summary["Inference device"]}
             self.meas_table.set_data(data)
+            if s.true_label:
+                ok = s.true_label == s.classification.result.pred_class
+                self.verdict.setText("✓ Correct" if ok else "✗ Incorrect")
+                set_role(self.verdict, "badge-ok" if ok else "badge-err")
+                self.verdict.setToolTip(f"Known label {DISPLAY[s.true_label]}, prediction "
+                                        f"{s.classification.result.pred_label}")
+            else:
+                self.verdict.setText("")
+        self.verdict.setVisible(bool(self.verdict.text()))
+        self.prob_bars.set_result(s.classification.result if s.classification is not None else None)
+        self.prob_bars.setVisible(s.classification is not None and self.height() >= 520)
+        idx = self.true_combo.findData(s.true_label)
+        self.true_combo.setCurrentIndex(max(0, idx))
+        self.true_combo.setEnabled(has)
 
         # evaluation
         self.pred_source.blockSignals(True)
         self.pred_source.clear()
         self._sources = self._binary_sources()
         self.pred_source.addItems([n for n, _ in self._sources])
-        # the YOLO prediction (first item) is the default unless the user picked another source
         choice = self._pred_user_choice
         if choice and self.pred_source.findText(choice) >= 0:
             self.pred_source.setCurrentText(choice)
@@ -288,9 +313,9 @@ class ResultsPage(QWidget):
             self.gt_label.setText("Load the expert (reference) mask that belongs to this image, e.g. the _mask.tif "
                                   "file from the LGG dataset.")
         elif not self._sources:
-            self.eval_btn.setToolTip("Run YOLO segmentation (or a thresholding step) first")
-            self.gt_label.setText(f"Ground truth: {s.ground_truth_name}. Now run YOLO segmentation to get a "
-                                  "predicted mask.")
+            self.eval_btn.setToolTip("Apply a thresholding, morphology or connected-components step first")
+            self.gt_label.setText(f"Ground truth: {s.ground_truth_name}. Now create a binary mask in Image "
+                                  "Processing (thresholding / morphology).")
         else:
             self.eval_btn.setToolTip("")
             self.gt_label.setText(f"Ground truth: {s.ground_truth_name}  ({int(s.ground_truth.sum())} foreground px)")
@@ -334,7 +359,8 @@ class ResultsPage(QWidget):
 
         self.export_actions["processed"].setEnabled(proc is not None)
         self.export_actions["mask"].setEnabled(bool(self._sources))
-        self.export_actions["overlay"].setEnabled(res is not None)
+        self.export_actions["overlay"].setEnabled(run is not None and run.result.cam is not None)
+        self.export_actions["heatmap"].setEnabled(run is not None and run.result.cam is not None)
         for k in ("histogram", "comparison", "all"):
             self.export_actions[k].setEnabled(has)
         self.export_tool.setEnabled(has)
@@ -438,9 +464,11 @@ class ResultsPage(QWidget):
             i = self.pred_source.currentIndex()
             return (self._sources[i][1].astype(np.uint8) * 255) if 0 <= i < len(self._sources) else None
         if key == "overlay":
-            res = s.displayed_segmentation()
-            return render_overlay(s.segmentation.source_image, res, float(s.settings.get("mask_opacity"))) \
-                if res is not None else None
+            run = s.classification
+            return s.cam_overlay() if run is not None and run.result.cam is not None else None
+        if key == "heatmap":
+            run = s.classification
+            return heatmap_image(run.result.cam) if run is not None and run.result.cam is not None else None
         if key == "comparison":
             items = s.stage_results()
             if s.history.current >= 0:
@@ -469,9 +497,6 @@ class ResultsPage(QWidget):
             if img is None:
                 QMessageBox.information(self, "Nothing to export", "This result is not available yet.")
                 return
-            if key == "mask" and not img.any() and self.pred_source.currentText().startswith("YOLO"):
-                QMessageBox.information(self, "No mask", "The model detected no region, so there is no mask to save.")
-                return
             path = self._save_dialog(key)
             if path:
                 self._record(save_image(path, img))
@@ -482,10 +507,8 @@ class ResultsPage(QWidget):
         s = self.state
         folder = ensure_dir(self._default_dir() / f"{self._stem()}_{timestamp()}")
         written = []
-        for key in ("processed", "mask", "overlay", "comparison"):
+        for key in ("processed", "mask", "overlay", "heatmap", "comparison"):
             img = self._images_for(key)
-            if key == "mask" and img is not None and not img.any() and self.pred_source.currentText().startswith("YOLO"):
-                continue  # the model detected nothing: no mask file is written
             if img is not None:
                 written.append(save_image(folder / f"{self._stem()}_{key}.png", img))
         (folder / f"{self._stem()}_histogram.png").write_bytes(

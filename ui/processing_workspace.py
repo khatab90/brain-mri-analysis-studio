@@ -43,7 +43,7 @@ SHORT_HELP = {
     "grayscale": "Converts a colour image to one intensity channel (Y = 0.299R + 0.587G + 0.114B). "
                  "Grayscale MRI is kept unchanged.",
     "normalize": "Stretches the intensity range linearly to [a, b] so images share a common scale.",
-    "resize": "Resamples the image to a new size, e.g. 256 × 256 like the YOLO model's training size.",
+    "resize": "Resamples the image to a new size, e.g. 224 × 224 like the ConvNeXt classifier's input size.",
     "hist_eq": "Spreads intensities using the cumulative histogram to raise global contrast. No parameters.",
     "clahe": "Equalizes contrast in small tiles with a clip limit, revealing local detail without boosting "
              "noise too much.",

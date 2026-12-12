@@ -134,7 +134,7 @@ def test_pdf_and_exports(gui, monkeypatch):
     assert pdf.exists() and pdf.read_bytes()[:4] == b"%PDF"
     from pypdf import PdfReader
     text = "".join(pg.extract_text() for pg in PdfReader(str(pdf)).pages)
-    assert "Dice coefficient" in text and "YOLO segmentation was not run" in text
+    assert "Dice coefficient" in text and ("classifier was not run" in text or "Classification result" in text)
     res._export_all()
     folders = [d for d in Path(state.settings.get("export_dir")).iterdir() if d.is_dir()]
     files = {f.name.split("_", 1)[-1] for f in folders[-1].iterdir()}
@@ -143,44 +143,82 @@ def test_pdf_and_exports(gui, monkeypatch):
 
 def test_missing_model_state_in_ui(gui):
     win, state, _ = gui
-    from core.segmentation import ModelState
+    from core.classification import ModelState
     if state.model.state == ModelState.MISSING_WEIGHTS:
-        yolo = win.pages["yolo"]
-        assert not yolo.run_btn.isEnabled()
-        assert yolo.missing_banner.isVisibleTo(yolo)
+        page = win.pages["ai"]
+        assert not page.run_btn.isEnabled()
+        assert page.missing_banner.isVisibleTo(page)
 
 
-@pytest.mark.skipif(not os.environ.get("YOLO_PIPELINE_TEST_WEIGHTS"), reason="no pipeline test weights")
-def test_yolo_page_end_to_end_with_test_weights(gui):
-    """Drives the YOLO page with a generic checkpoint (code-path test only)."""
+def _classifier_weights(tmp) -> Path:
+    """The real application weights when present, otherwise untrained weights (code-path test only)."""
+    from utils.paths import MODEL_FILENAME, app_dir
+    real = app_dir() / "models" / MODEL_FILENAME
+    if real.is_file():
+        return real
+    import torch
+    from core.classification import CLASSES, build_model
+    torch.manual_seed(0)
+    p = tmp / "untrained_convnext.pt"
+    torch.save({"model": build_model(4).state_dict(), "classes": list(CLASSES)}, p)
+    return p
+
+
+def test_classification_page_end_to_end(gui, monkeypatch):
     win, state, tmp = gui
-    import cv2
-    import ultralytics
-    bus = Path(ultralytics.__file__).parent / "assets" / "bus.jpg"
-    assert win.open_image_path(str(bus))
-    state.model.load(weights_path=os.environ["YOLO_PIPELINE_TEST_WEIGHTS"], device_pref="cpu")
-    state.model_changed.emit()
-    win.navigate("yolo", animate=False)
-    yolo = win.pages["yolo"]
-    assert yolo.run_btn.isEnabled()
-    yolo.run_inference()
-    assert wait_until(lambda: state.segmentation is not None, 60)
-    seg = state.displayed_segmentation()
-    assert seg.count > 0 and yolo.det_table.rowCount() == seg.count
-    assert state.segmentations_run == 1
-    # raising the threshold filters without re-running
-    yolo.conf.setValue(90)
-    wait(50)
-    assert state.displayed_segmentation().count <= seg.count
-    yolo.conf.setValue(1)    # lowering below the inference threshold triggers a real re-run
-    assert wait_until(lambda: state.segmentations_run == 2, 60)
+    from PySide6.QtWidgets import QFileDialog
+    from core.classification import ModelState
+    if not state.model.ready:
+        state.model.load(weights_path=_classifier_weights(tmp), device_pref="cpu")
+        state.model_changed.emit()
+    assert state.model.state == ModelState.READY
+    win.navigate("ai", animate=False)
+    page = win.pages["ai"]
+    assert page.run_btn.isEnabled()
+    page.run_inference()
+    assert wait_until(lambda: state.classification is not None, 120)
+    r = state.classification.result
+    assert abs(r.probs.sum() - 1) < 1e-4 and r.cam is not None and r.cam.shape == state.original.shape[:2]
+    assert page.s_pred.value.text() == r.pred_label
+    assert state.classifications_run == 1
+    for mode in ("Heatmap", "Overlay", "Original"):
+        page.mode.set_current(mode)
+        wait(30)
+        assert page.viewer.view.has_image()
+    # without Grad-CAM the heatmap views are disabled
+    page.cb_cam.setChecked(False)
+    page.run_inference()
+    assert wait_until(lambda: state.classifications_run == 2, 120)
+    assert state.classification.result.cam is None
+    page.cb_cam.setChecked(True)
+    page.run_inference()
+    assert wait_until(lambda: state.classifications_run == 3, 120)
+    # export
+    out = tmp / "probs.png"
+    monkeypatch.setattr(QFileDialog, "getSaveFileName", lambda *a, **k: (str(out), ""))
+    page.save("probs")
+    assert out.exists()
+    # results: known label check
     win.navigate("results", animate=False)
+    res = win.pages["results"]
+    other = next(c for c in r.classes if c != state.classification.result.pred_class)
+    state.set_true_label(state.classification.result.pred_class)
+    wait(30)
+    assert "Correct" in res.verdict.text()
+    state.set_true_label(other)
+    wait(30)
+    assert "Incorrect" in res.verdict.text()
+    state.set_true_label("")
     assert any(k == "ai" for _, k, _ in state.stage_results())
+    from app.report_builder import build_report_data
+    data = build_report_data(state, {"overlay": True, "heatmap": True, "probs": True})
+    assert data.classification["Predicted class"] == state.classification.result.pred_label
+    assert len([i for i in data.images if "Grad-CAM" in i.title or "probabilities" in i.title]) == 3
 
 
 def test_six_sections_and_categories(gui):
     win, state, _ = gui
-    assert list(win.pages) == ["dashboard", "image", "processing", "yolo", "results", "settings"]
+    assert list(win.pages) == ["dashboard", "image", "processing", "ai", "results", "settings"]
     from ui.processing_workspace import CATEGORIES
     assert [c[1] for c in CATEGORIES] == ["Basic Processing", "Enhancement", "Noise Reduction", "Edge Detection",
                                           "Segmentation"]

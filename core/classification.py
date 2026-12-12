@@ -160,7 +160,7 @@ def model_input(image: np.ndarray):
     from torchvision.transforms.v2 import functional as TF
     gray = to_gray_l(image)
     g256, geom = square_resize(gray)
-    x = torch.from_numpy(np.ascontiguousarray(g256)).unsqueeze(0).unsqueeze(0)      # uint8 (1,1,256,256)
+    x = torch.from_numpy(np.array(g256, dtype=np.uint8)).unsqueeze(0).unsqueeze(0)      # uint8 (1,1,256,256)
     x = TF.resize(x, [IMG_SIZE], antialias=True)                                       # uint8 (1,1,224,224)
     view = x[0, 0].numpy().copy()
     xf = x.float().div(255.0).expand(-1, 3, -1, -1)
@@ -196,8 +196,8 @@ def render_overlay(image: np.ndarray, result: ClassificationResult, opacity: flo
             cv2.drawContours(base, contours, -1, (255, 255, 255), max(1, round(min(h, w) / 300)), cv2.LINE_AA)
     if draw_label:
         c = CLASS_COLORS_BGR.get(result.pred_class, (200, 200, 200))
-        thick = max(1, round(min(h, w) / 300))
-        scale = max(0.4, min(h, w) / 600)
+        thick = max(1, round(min(h, w) / 500))
+        scale = max(0.3, min(h, w) / 1100)
         text = f"{result.pred_label} {result.confidence * 100:.1f}%"
         (tw, th), bl = cv2.getTextSize(text, cv2.FONT_HERSHEY_SIMPLEX, scale, thick)
         cv2.rectangle(base, (4, 4), (4 + tw + 8, 4 + th + bl + 6), c, -1)
@@ -304,8 +304,9 @@ class GradCAM:
             logits = self.model(x)
             idx = int(logits.argmax(1).item()) if class_idx is None else int(class_idx)
             logits[0, idx].backward()
-        w = self.grads.mean(dim=(2, 3), keepdim=True)
-        cam = F.relu((w * self.acts).sum(1, keepdim=True))
+        acts, grads = self.acts.detach(), self.grads.detach()
+        w = grads.mean(dim=(2, 3), keepdim=True)
+        cam = F.relu((w * acts).sum(1, keepdim=True))
         cam = F.interpolate(cam, size=x.shape[-2:], mode="bilinear", align_corners=False)[0, 0]
         cam = cam - cam.min()
         mx = float(cam.max())

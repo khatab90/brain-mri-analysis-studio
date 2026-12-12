@@ -106,25 +106,23 @@ def run(image_path: str | None = None, log_path: Path | None = None) -> int:
     check("Qt image conversion", qt)
 
     def model():
-        from core.segmentation import ModelManager, ModelState
+        from core.classification import ModelManager, ModelState, render_overlay
         mm = ModelManager()
         st = mm.quick_check()
         if st == ModelState.MISSING_WEIGHTS:
-            return "weights not installed (models/yolov11-seg-brain.pt) — AI module will show setup instructions"
+            raise RuntimeError("classifier weights not found (models/convnextv2_brain_tumor_fp16.pt)")
         if st == ModelState.MISSING_LIBRARIES:
-            return "AI libraries not bundled in this build — AI module disabled with a clear message"
-        import torch
-        import torchvision
-        has_nms = hasattr(torch.ops.torchvision, "nms")
-        if not has_nms:
-            raise RuntimeError(f"torchvision {torchvision.__version__} compiled operators (nms) are not available "
-                               "— torchvision/_C was not bundled or could not be loaded")
+            raise RuntimeError(mm.message)
         info = mm.load(device_pref="auto")
-        res = mm.predict(ctx["img"], conf=0.25)
-        return (f"loaded on {info.device_name}, classes {info.class_names}; inference {res.inference_ms:.0f} ms, "
-                f"{res.count} region(s) on the test image")
+        res = mm.predict(ctx["img"], with_cam=True)
+        assert res.cam is not None and res.cam.shape == ctx["img"].shape[:2]
+        assert abs(float(res.probs.sum()) - 1.0) < 1e-4
+        render_overlay(ctx["img"], res)
+        return (f"ConvNeXt V2 loaded on {info.device_name} ({info.params_m:.1f} M params, {info.stored_precision}); "
+                f"prediction {res.pred_label} {res.confidence * 100:.1f} %, inference {res.inference_ms:.0f} ms, "
+                f"Grad-CAM {res.cam_ms:.0f} ms")
 
-    check("YOLO model check", model)
+    check("ConvNeXt classifier check", model)
 
     lines += ["", "RESULT: " + ("ALL PASSED" if failures == 0 else f"{failures} FAILURE(S)")]
     log_path.parent.mkdir(parents=True, exist_ok=True)

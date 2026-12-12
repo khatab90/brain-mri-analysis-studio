@@ -211,6 +211,6 @@ def test_stage_registry_complete():
 
 def test_every_operation_has_education():
     from core.education import EXPLANATIONS
-    for op_id in list(OPERATIONS) + ["yolo"]:
+    for op_id in list(OPERATIONS) + ["ai"]:
         e = EXPLANATIONS[op_id]
         assert e.definition and e.formula and e.why and e.effect and e.expected and e.parameters

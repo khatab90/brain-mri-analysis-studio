@@ -36,10 +36,10 @@ pyinstaller --noconfirm --clean build_tools\BrainMRIAnalysisStudio.spec || goto 
 
 echo [5/5] Copying model folder and documentation...
 if not exist dist\BrainMRIAnalysisStudio\models mkdir dist\BrainMRIAnalysisStudio\models
-if exist models\yolov11-seg-brain.pt (
-    copy /Y models\yolov11-seg-brain.pt dist\BrainMRIAnalysisStudio\models\ >nul
+if exist models\convnextv2_brain_tumor_fp16.pt (
+    copy /Y models\convnextv2_brain_tumor_fp16.pt dist\BrainMRIAnalysisStudio\models\ >nul
 ) else (
-    echo WARNING: models\yolov11-seg-brain.pt not found - the EXE will start but report the missing weights.
+    echo WARNING: models\convnextv2_brain_tumor_fp16.pt not found - the EXE will start but report the missing weights.
 )
 copy /Y models\README.txt dist\BrainMRIAnalysisStudio\models\ >nul 2>nul
 if exist sample_data xcopy /E /I /Y sample_data dist\BrainMRIAnalysisStudio\sample_data >nul

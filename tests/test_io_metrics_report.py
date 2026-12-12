@@ -1,4 +1,4 @@
-"""Image loading, history, metrics, segmentation helpers and PDF report tests."""
+"""Image loading, history, metrics, classifier helpers and PDF report tests."""
 import numpy as np
 import pytest
 
@@ -6,8 +6,9 @@ from core.history import HistoryEntry, ProcessingHistory
 from core.image_loader import load_image
 from core.metrics import evaluate, load_reference_mask, mask_area
 from core.report_generator import ReportData, ReportImage, generate_report, histogram_png
-from core.segmentation import (Detection, ModelManager, ModelState, SegmentationResult, binary_mask_image,
-                               colored_mask, render_overlay)
+from core.classification import (CLASSES, ClassificationResult, ModelManager, ModelState, attention_mask,
+                                  cam_to_original, heatmap_image, model_input, probability_chart, render_overlay,
+                                  square_resize, to_gray_l)
 from utils.file_manager import save_image
 from utils.validators import ImageValidationError
 
@@ -92,43 +93,116 @@ def test_mask_area_percentage():
     assert a.pixels == 50 and a.percentage == pytest.approx(50.0)
 
 
-# ---------- segmentation helpers (no model needed) ----------
-def _fake_result(shape=(64, 64), n=1):
-    dets = []
-    for i in range(n):
-        m = np.zeros(shape, bool)
-        m[10 + i * 20:20 + i * 20, 10:30] = True
-        dets.append(Detection(0, "tumor", 0.9 - 0.3 * i, (10, 10 + i * 20, 30, 20 + i * 20), m))
-    return SegmentationResult(dets, shape, 12.0, {}, "CPU", 0.25, 0.7, 256)
+# ---------- classifier helpers (no trained weights needed) ----------
+def _fake_result(shape=(64, 80), cam=True):
+    probs = np.array([0.7, 0.2, 0.05, 0.05])
+    c = None
+    if cam:
+        yy, xx = np.mgrid[0:shape[0], 0:shape[1]]
+        c = np.exp(-(((yy - shape[0] / 3) ** 2 + (xx - shape[1] / 2) ** 2) / (2 * 8.0 ** 2))).astype(np.float32)
+    return ClassificationResult(probs, list(CLASSES), c, 0, shape, 12.0, 5.0, "CPU")
 
 
-def test_overlay_and_masks(phantom):
-    res = _fake_result((256, 256), 2)
-    ov = render_overlay(phantom, res, 0.5)
-    assert ov.shape == (256, 256, 3)
-    assert np.count_nonzero(binary_mask_image(res)) == 400
-    assert colored_mask(res).any()
-    assert res.filtered(0.8).count == 1
+def test_result_properties():
+    r = _fake_result()
+    assert r.pred_class == "glioma" and r.pred_label == "Glioma" and r.is_tumour
+    assert r.confidence == pytest.approx(0.7) and r.margin() == pytest.approx(0.5)
+    assert r.ranked()[0] == ("Glioma", pytest.approx(0.7))
 
 
-def test_empty_result_produces_no_mask(phantom):
-    res = SegmentationResult([], (256, 256), 5.0, {}, "CPU", 0.25, 0.7, 256)
-    assert not res.has_mask
-    assert not binary_mask_image(res).any()
-    ov = render_overlay(phantom, res)
-    assert np.array_equal(ov[..., 0], phantom)
+def test_gray_conversion_matches_pil(phantom_rgb):
+    from PIL import Image
+    rgb = phantom_rgb.copy()
+    rgb[..., 0] //= 2                    # make it truly colour
+    bgr = rgb[..., ::-1].copy()
+    expected = np.asarray(Image.fromarray(rgb, "RGB").convert("L"))
+    assert np.array_equal(to_gray_l(bgr), expected)
 
 
-def test_missing_model_is_reported(tmp_path):
+def test_square_padding_and_cam_mapping():
+    img = np.full((100, 60), 200, np.uint8)            # portrait: padded left/right
+    sq, (s, x0, y0) = square_resize(img)
+    assert sq.shape == (256, 256) and s == 100 and (x0, y0) == (20, 0)
+    assert sq[128, 2] == 0 and sq[128, 128] > 190         # black padding, bright centre
+    x, geom, view = model_input(img)
+    assert tuple(x.shape) == (1, 3, 224, 224) and view.shape == (224, 224)
+    cam224 = np.zeros((224, 224), np.float32)
+    cam224[:, 112:] = 1.0                                 # right half of the square
+    cam = cam_to_original(cam224, geom, img.shape)
+    assert cam.shape == (100, 60)
+    assert cam[:, -5:].mean() > 0.9 and cam[:, :5].mean() < 0.1
+
+
+def test_rendering(phantom):
+    r = _fake_result(phantom.shape)
+    ov = render_overlay(phantom, r, 0.5, outline=True)
+    assert ov.shape == (256, 256, 3) and not np.array_equal(ov[..., 0], phantom)
+    assert heatmap_image(r.cam).shape == (256, 256, 3)
+    assert attention_mask(r, 0.5).any()
+    assert probability_chart(r).shape[2] == 3
+    nocam = _fake_result(phantom.shape, cam=False)
+    assert attention_mask(nocam) is None
+    assert render_overlay(phantom, nocam, draw_label=False)[..., 0].tolist() == phantom.tolist()
+
+
+def test_missing_model_is_reported(tmp_path, monkeypatch):
+    import core.classification as cls
+    monkeypatch.setattr(cls, "candidate_model_paths", lambda custom=None: [tmp_path / "convnextv2_brain_tumor_fp16.pt"])
     mm = ModelManager()
     state = mm.quick_check(str(tmp_path))
-    if state == ModelState.MISSING_WEIGHTS:
-        assert "huggingface.co" in mm.message
-        with pytest.raises(FileNotFoundError):
-            mm.load(str(tmp_path))
+    assert state == ModelState.MISSING_WEIGHTS
+    assert "convnextv2_brain_tumor_fp16.pt" in mm.message
+    with pytest.raises(FileNotFoundError):
+        mm.load(str(tmp_path))
     assert not mm.ready
     with pytest.raises(RuntimeError):
         mm.predict(np.zeros((8, 8), np.uint8))
+
+
+@pytest.fixture(scope="module")
+def random_checkpoints(tmp_path_factory):
+    """Untrained ConvNeXt V2 Tiny weights in both accepted file layouts (code-path test only)."""
+    import torch
+    from core.classification import build_model
+    torch.manual_seed(0)
+    sd = build_model(4).state_dict()
+    d = tmp_path_factory.mktemp("ck")
+    fp16 = d / "app_fp16.pt"
+    torch.save({"model": {k: v.half() if v.is_floating_point() else v for k, v in sd.items()},
+                "classes": list(CLASSES), "img_size": 224}, fp16)
+    train = d / "best.pt"
+    torch.save({"model": sd, "classes": list(CLASSES), "img_size": 224, "epoch": 9,
+                "val_metrics": {"acc": np.float64(0.5)}}, train)      # numpy value → needs the full unpickler
+    return fp16, train
+
+
+def test_load_both_checkpoint_layouts_and_predict(random_checkpoints, phantom):
+    for path in random_checkpoints:
+        mm = ModelManager()
+        info = mm.load(weights_path=path, device_pref="cpu")
+        assert mm.ready and info.params_m > 20
+        r = mm.predict(phantom[:, :200])                  # non-square input
+        assert r.probs.shape == (4,) and abs(r.probs.sum() - 1) < 1e-5
+        assert r.cam is not None and r.cam.shape == (256, 200)
+        assert 0.0 <= r.cam.min() and r.cam.max() <= 1.0
+        r2 = mm.predict(phantom, with_cam=False)
+        assert r2.cam is None and r2.cam_ms == 0.0
+    # identical weights in both layouts → (almost) identical output
+    a, b = ModelManager(), ModelManager()
+    a.load(weights_path=random_checkpoints[0], device_pref="cpu")
+    b.load(weights_path=random_checkpoints[1], device_pref="cpu")
+    pa, pb = a.predict(phantom, False).probs, b.predict(phantom, False).probs
+    assert np.abs(pa - pb).max() < 2e-3
+
+
+def test_wrong_checkpoint_rejected(tmp_path):
+    import torch
+    p = tmp_path / "bad.pt"
+    torch.save({"model": {"w": torch.zeros(3)}, "classes": list(CLASSES)}, p)
+    mm = ModelManager()
+    with pytest.raises(Exception):
+        mm.load(weights_path=p, device_pref="cpu")
+    assert mm.state == ModelState.ERROR and not mm.ready
 
 
 # ---------- report ----------
@@ -136,9 +210,10 @@ def test_pdf_report(tmp_path, phantom):
     data = ReportData(
         image_info={"File name": "scan.png", "Dimensions": "256 × 256 px"},
         history_rows=[{"operation": "CLAHE", "params": "clip_limit=2.0, σ", "time": "3 ms", "status": "success"}],
-        images=[ReportImage("Original", phantom), ReportImage("Overlay", render_overlay(phantom, _fake_result((256, 256))))],
-        segmentation={"Detected regions": "1"},
-        measurements={"Predicted Mask Area Percentage": "0.31 %"},
+        images=[ReportImage("Original", phantom), ReportImage("Overlay", render_overlay(phantom, _fake_result((256, 256)))),
+                ReportImage("Probabilities", probability_chart(_fake_result()))],
+        classification={"Predicted class": "Glioma", "Confidence (softmax probability)": "70.00 %"},
+        probabilities=[{"class": "Glioma", "probability": "70.00 %"}, {"class": "Meningioma", "probability": "20.00 %"}],
         histogram_png=histogram_png(phantom, phantom // 2),
     )
     out = generate_report(tmp_path / "r.pdf", data)
@@ -147,4 +222,4 @@ def test_pdf_report(tmp_path, phantom):
     from pypdf import PdfReader  # noqa: optional dependency in tests
     text = "".join(p.extract_text() for p in PdfReader(str(out)).pages)
     assert "Dice and IoU were not computed" in text
-    assert "Predicted Mask Area Percentage" in text
+    assert "Classification result" in text and "Glioma" in text and "not a segmentation" in text

@@ -2,48 +2,38 @@
 from __future__ import annotations
 
 from app.state import AppState
-from core.metrics import mask_area
+from core.classification import DISPLAY, ModelState, heatmap_image, probability_chart
 from core.report_generator import ReportData, ReportImage, histogram_png
-from core.segmentation import ModelState, binary_mask_image, colored_mask, render_overlay
 
 IMAGE_CHOICES = {
     "original": "Original MRI image",
     "processed": "Final processed image (working image)",
     "stages": "Latest result of every DIP stage",
-    "mask": "YOLO predicted binary mask",
-    "colored": "YOLO coloured mask",
-    "overlay": "YOLO overlay",
+    "overlay": "ConvNeXt Grad-CAM overlay",
+    "heatmap": "Grad-CAM heatmap",
+    "probs": "Class probability chart",
 }
 
 
-def segmentation_summary(state: AppState) -> tuple[dict | None, list[dict], dict]:
-    run, res = state.segmentation, state.displayed_segmentation()
-    if run is None or res is None:
-        return None, [], {}
-    total = res.image_shape[0] * res.image_shape[1]
-    mc = res.max_confidence()
+def classification_summary(state: AppState) -> tuple[dict | None, list[dict]]:
+    run = state.classification
+    if run is None:
+        return None, []
+    r = run.result
     summary = {
         "Model input": run.source_label,
-        "Confidence threshold": f"{res.conf_threshold:.2f}",
-        "NMS IoU threshold": f"{res.iou_threshold:.2f}",
-        "Inference size": f"{res.imgsz} px",
-        "Detected regions": str(res.count) if res.count else "0 — no region was detected by the model",
-        "Highest detection confidence": f"{mc:.3f}" if mc is not None else "—",
-        "Inference time": f"{res.inference_ms:.1f} ms (wall-clock)",
-        "Inference device": res.device,
+        "Predicted class": r.pred_label,
+        "Confidence (softmax probability)": f"{r.confidence * 100:.2f} %",
+        "Margin to 2nd class": f"{r.margin() * 100:.2f} percentage points",
+        "Inference time": f"{r.inference_ms:.1f} ms" + (f" + Grad-CAM {r.cam_ms:.1f} ms" if r.cam is not None else ""),
+        "Inference device": r.device,
     }
-    dets = [{"id": str(i + 1), "class": d.class_name, "confidence": f"{d.confidence:.3f}",
-             "area": f"{d.area_px} ({100 * d.area_px / total:.2f} %)",
-             "box": ", ".join(f"{v:.0f}" for v in d.box)} for i, d in enumerate(res.detections)]
-    measurements = {}
-    if res.has_mask:
-        a = mask_area(res.union_mask())
-        measurements = {
-            "Predicted mask area": f"{a.pixels} px",
-            "Image area": f"{a.total} px",
-            "Predicted Mask Area Percentage": f"{a.percentage:.3f} %",
-        }
-    return summary, dets, measurements
+    if state.true_label:
+        ok = state.true_label == r.pred_class
+        summary["Known label (entered by user)"] = DISPLAY.get(state.true_label, state.true_label)
+        summary["Prediction vs known label"] = "Correct" if ok else "Incorrect"
+    probs = [{"class": name, "probability": f"{p * 100:.2f} %"} for name, p in r.ranked()]
+    return summary, probs
 
 
 def build_report_data(state: AppState, include: dict[str, bool]) -> ReportData:
@@ -63,23 +53,25 @@ def build_report_data(state: AppState, include: dict[str, bool]) -> ReportData:
         for lbl, kind, img in state.stage_results():
             if kind == "dip":
                 images.append(ReportImage(lbl, img, "Traditional DIP result"))
-    run, res = state.segmentation, state.displayed_segmentation()
-    if run is not None and res is not None:
-        if include.get("mask") and res.has_mask:
-            images.append(ReportImage("YOLO predicted mask", binary_mask_image(res), "Model prediction (not ground truth)"))
-        if include.get("colored") and res.has_mask:
-            images.append(ReportImage("YOLO coloured mask", colored_mask(res), "One colour per predicted region"))
-        if include.get("overlay"):
-            images.append(ReportImage("YOLO overlay", render_overlay(run.source_image, res,
-                                                                     float(state.settings.get("mask_opacity"))),
-                                      "Model prediction on: " + run.source_label))
-    summary, dets, measurements = segmentation_summary(state)
+    run = state.classification
+    if run is not None:
+        r = run.result
+        if include.get("overlay") and r.cam is not None:
+            images.append(ReportImage(f"Grad-CAM overlay — {r.pred_label} {r.confidence * 100:.1f} %",
+                                      state.cam_overlay(), "Model attention on: " + run.source_label
+                                      + " (not a tumour outline)"))
+        if include.get("heatmap") and r.cam is not None:
+            images.append(ReportImage("Grad-CAM heatmap", heatmap_image(r.cam), "Red = regions that raised the "
+                                      "predicted class score most"))
+        if include.get("probs"):
+            images.append(ReportImage("Class probabilities", probability_chart(r), "Softmax output of the classifier"))
+    summary, probs = classification_summary(state)
     m = state.model
     model_info = m.info.as_dict() if m.state == ModelState.READY else None
     hist = histogram_png(state.original, working if state.history.current >= 0 else None)
     return ReportData(
         image_info=info, history_rows=rows, images=images, model_info=model_info,
         model_state=f"{m.state.value} — {m.message.splitlines()[0] if m.message else ''}",
-        segmentation=summary, detections=dets, measurements=measurements,
+        classification=summary, probabilities=probs,
         evaluation=state.evaluation, evaluation_note=state.evaluation_note, histogram_png=hist,
     )
